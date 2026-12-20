@@ -81,7 +81,7 @@ cd ~/src/agent-jobs
 ./install.sh --runner
 ```
 
-Add `--with-reaper` if the human wants the hourly stale dev-server reaper. Use `--download` if Go is not installed. If `~/.local/bin` is not on `PATH`, tell the human which profile line to add rather than editing dotfiles silently.
+Add `--with-reaper` if the human wants the hourly stale dev-server reaper. If Go is not installed on the runner, build with `make dist` on a machine that has Go, copy the matching `dist/agent-jobs-<os>-<arch>` over and pass it with `--binary FILE`. `--download` works only once a release is published. If `~/.local/bin` is not on `PATH`, tell the human which profile line to add rather than editing dotfiles silently.
 
 ### 2.5 Run the runner doctor (ASSISTANT)
 

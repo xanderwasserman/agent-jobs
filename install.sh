@@ -11,6 +11,7 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 ROLE=""
 SOURCE="auto"
 VERSION="latest"
+BINARY=""
 WITH_REAPER=0
 HOST=""
 RUN_DOCTOR=1
@@ -27,7 +28,8 @@ Roles:
 Options:
   --bin-dir DIR     Install directory (default: \$HOME/.local/bin)
   --from-source     Build with Go from this checkout (default when Go and the source are present)
-  --download        Download a release binary instead of building
+  --download        Download a published release binary instead of building
+  --binary FILE     Install this prebuilt binary (for example from make dist)
   --version TAG     Release tag to download (default: latest)
   --with-reaper     Also enable the hourly stale dev-server reaper (runner)
   --host HOST       Runner SSH host to write into the client config (client)
@@ -63,6 +65,12 @@ while [ $# -gt 0 ]; do
 		;;
 	--from-source) SOURCE="source" ;;
 	--download) SOURCE="download" ;;
+	--binary)
+		[ $# -ge 2 ] || die "--binary needs a value"
+		SOURCE="file"
+		BINARY="$2"
+		shift
+		;;
 	--version)
 		[ $# -ge 2 ] || die "--version needs a value"
 		VERSION="$2"
@@ -118,8 +126,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 build_from_source() {
-	command -v go >/dev/null 2>&1 || die "Go is not installed; use --download"
-	[ -f "$SCRIPT_DIR/go.mod" ] || die "no source checkout next to install.sh; use --download"
+	command -v go >/dev/null 2>&1 || die "Go is not installed; use --binary or --download"
+	[ -f "$SCRIPT_DIR/go.mod" ] || die "no source checkout next to install.sh; use --binary or --download"
 	version="$(git -C "$SCRIPT_DIR" describe --tags --always --dirty 2>/dev/null || echo dev)"
 	log "Building agent-jobs $version from source"
 	(cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath \
@@ -142,7 +150,12 @@ download_release() {
 	fi
 	command -v curl >/dev/null 2>&1 || die "curl is required to download releases"
 	log "Downloading $asset ($VERSION)"
-	curl -fsSL --retry 3 -o "$TMP_DIR/agent-jobs" "$base/$asset" || die "download failed: $base/$asset"
+	status="$(curl -sSL --retry 3 -w '%{http_code}' -o "$TMP_DIR/agent-jobs" "$base/$asset")" || die "download failed: $base/$asset"
+	case "$status" in
+	2??) ;;
+	404) die "no release asset at $base/$asset; if no release is published yet, install from a checkout with Go or with --binary (see README)" ;;
+	*) die "download failed with HTTP $status: $base/$asset" ;;
+	esac
 	curl -fsSL --retry 3 -o "$TMP_DIR/checksums.txt" "$base/checksums.txt" || die "download failed: $base/checksums.txt"
 	expected="$(awk -v a="$asset" '$2 == a { print $1 }' "$TMP_DIR/checksums.txt")"
 	[ -n "$expected" ] || die "no checksum for $asset"
@@ -154,8 +167,14 @@ download_release() {
 	[ "$expected" = "$actual" ] || die "checksum mismatch for $asset"
 }
 
+copy_binary() {
+	[ -f "$BINARY" ] || die "no such file: $BINARY"
+	cp "$BINARY" "$TMP_DIR/agent-jobs"
+}
+
 install_binary() {
 	case "$SOURCE" in
+	file) copy_binary ;;
 	source) build_from_source ;;
 	download) download_release ;;
 	auto)

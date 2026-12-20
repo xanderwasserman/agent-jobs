@@ -52,12 +52,15 @@ func SelfPath() (string, error) {
 	return exe, nil
 }
 
+// systemdProbeTimeout bounds the systemctl call in SystemdAvailable.
+const systemdProbeTimeout = 10 * time.Second
+
 // SystemdAvailable reports whether systemd user services can be used.
 func SystemdAvailable(ctx context.Context) error {
 	if _, err := exec.LookPath("systemd-run"); err != nil {
 		return errors.New("systemd-run not found")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, systemdProbeTimeout)
 	defer cancel()
 	if out, err := exec.CommandContext(ctx, "systemctl", "--user", "show-environment").CombinedOutput(); err != nil {
 		return fmt.Errorf("systemd user manager unavailable: %s", strings.TrimSpace(firstLine(string(out), err)))

@@ -30,6 +30,9 @@ const (
 	DefaultScheme = "Bearer"
 )
 
+// DefaultTimeout bounds one delivery attempt when no client is configured.
+const DefaultTimeout = 15 * time.Second
+
 var headerName = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_` + "`" + `|~-]+$`)
 
 // ValidateURL accepts absolute http and https URLs without whitespace or
@@ -163,7 +166,7 @@ func (s Sender) Send(ctx context.Context, w job.Webhook, key []byte, payload Pay
 	}
 	client := s.Client
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{Timeout: DefaultTimeout}
 	}
 	attempts := max(s.Attempts, 1)
 	backoff := s.Backoff

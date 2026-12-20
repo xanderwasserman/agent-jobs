@@ -45,7 +45,7 @@ For step-by-step setup instructions you can hand to an AI assistant, see [SETUP_
 
 - Runner: Linux (systemd user services recommended), `git`, at least one AI CLI installed and logged in, and `gh` authenticated (or a [forge hook](#forge-hook)) if you run code jobs. The runner account's login shell must be POSIX compatible (`sh`, `bash`, `dash`, `zsh` and similar; not `fish`), because the client sends commands that the remote shell interprets.
 - Client: `ssh` and `scp`, plus key-based SSH access to the runner.
-- Building from source: Go 1.24 or newer. Otherwise `curl` to download a release binary.
+- Building from source: Go 1.24 or newer. Otherwise a prebuilt binary (see [Building from source or downloading a release](#building-from-source-or-downloading-a-release)).
 
 ### Install the runner
 
@@ -55,7 +55,7 @@ On the runner machine, from a checkout of this repository:
 ./install.sh --runner
 ```
 
-This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`. The installer writes the unit files itself, so `install.sh --runner --download` works without a source checkout. If `AGENT_JOBS_CONFIG_DIR`, `AGENT_JOBS_STATE_DIR`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set during installation, the units set the same variables, so timers use the same directories as the runner.
+This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`. The installer writes the unit files itself, so `install.sh --runner --download` works without a source checkout once a release is published. If `AGENT_JOBS_CONFIG_DIR`, `AGENT_JOBS_STATE_DIR`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set during installation, the units set the same variables, so timers use the same directories as the runner.
 
 Add `--with-reaper` to also enable the hourly stale dev-server reaper. If lingering is off, the installer tells you; enable it so jobs survive logout and timers run after boot:
 
@@ -86,7 +86,8 @@ Use `./install.sh --both` to set up a single machine as runner and client.
 | `--both` | Both of the above on one machine |
 | `--bin-dir DIR` | Install directory (default `$HOME/.local/bin`, or `$AGENT_JOBS_BIN_DIR`) |
 | `--from-source` | Build with Go from this checkout (default when Go and the source are present) |
-| `--download` | Download a release binary instead of building |
+| `--download` | Download a published release binary instead of building |
+| `--binary FILE` | Install this prebuilt binary (for example from `make dist`) |
 | `--version TAG` | Release tag to download (default `latest`) |
 | `--with-reaper` | Also enable the hourly stale dev-server reaper (runner) |
 | `--host HOST` | Runner SSH host to write into the client config (client); must not start with `-` |
@@ -103,11 +104,14 @@ With Go installed, `install.sh` builds from the checkout (`CGO_ENABLED=0`, so th
 make build        # bin/agent-jobs
 ```
 
-Without Go, `install.sh --download` fetches the release asset named `agent-jobs-<os>-<arch>` (for example `agent-jobs-linux-amd64`) together with `checksums.txt`, and refuses to install if the SHA-256 checksum does not match. Release assets are produced by:
+Without Go, build the binaries on any machine that has Go and pass the matching one to the installer from a checkout:
 
 ```sh
 make dist         # dist/agent-jobs-{linux,darwin}-{amd64,arm64} and dist/checksums.txt
+./install.sh --runner --binary dist/agent-jobs-linux-amd64
 ```
+
+`install.sh --download` fetches the asset named `agent-jobs-<os>-<arch>` (for example `agent-jobs-linux-amd64`) together with `checksums.txt` from a published GitHub release, and refuses to install if the SHA-256 checksum does not match. It requires a published release: until one exists, the download fails with a 404 and you install from a checkout as above.
 
 ### First job
 

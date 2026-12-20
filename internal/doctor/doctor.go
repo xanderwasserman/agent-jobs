@@ -55,8 +55,11 @@ func (r *Report) Print(w io.Writer) {
 	fmt.Fprintf(w, "\n%d passed, %d warnings, %d failed\n", counts[engine.Pass], counts[engine.Warn], counts[engine.Fail])
 }
 
+// commandTimeout bounds each external command a doctor check runs.
+const commandTimeout = 20 * time.Second
+
 func run(ctx context.Context, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err

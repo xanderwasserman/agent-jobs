@@ -26,6 +26,10 @@ import (
 // MaxPromptBytes bounds the size of a prompt file.
 const MaxPromptBytes = 8 << 20
 
+// cancelPollInterval is how often Cancel rechecks the job record while
+// waiting for the worker to finish.
+const cancelPollInterval = 200 * time.Millisecond
+
 // SweepGrace is how long after its current attempt was queued an active job
 // is left alone by sweep, so a just started or resumed worker has time to launch.
 var SweepGrace = time.Minute
@@ -461,7 +465,7 @@ func (s *Service) Cancel(ctx context.Context, id string) (*job.Job, error) {
 			select {
 			case <-ctx.Done():
 				return cur, ctx.Err()
-			case <-time.After(200 * time.Millisecond):
+			case <-time.After(cancelPollInterval):
 			}
 		}
 	}

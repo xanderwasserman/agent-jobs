@@ -16,8 +16,15 @@ set -eu
 CLI="${TEMPLATE_CLI:-mycli}"
 DEFAULT_MODEL="default"
 
+# json_escape prints $1 as the body of a JSON string. Backslash, quote, tab,
+# carriage return and newline are escaped; other control characters are
+# dropped. Uses only POSIX tr, sed and awk.
 json_escape() {
-	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' | tr -d '\r' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+	tab="$(printf '\t')"
+	cr="$(printf '\r')"
+	printf '%s' "$1" | tr -d '\001-\010\013\014\016-\037\177' |
+		sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$tab/\\\\t/g" -e "s/$cr/\\\\r/g" |
+		awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
 }
 
 run_cli() {

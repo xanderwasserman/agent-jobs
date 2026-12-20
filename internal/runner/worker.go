@@ -24,9 +24,13 @@ import (
 
 const maxSummaryBytes = 16 * 1024
 
+// engineOOMScoreAdj makes the kernel OOM killer prefer the engine over the
+// worker that supervises it.
+const engineOOMScoreAdj = "500"
+
 func newHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
-		timeout = 15 * time.Second
+		timeout = webhook.DefaultTimeout
 	}
 	return &http.Client{Timeout: timeout}
 }
@@ -141,7 +145,7 @@ func (s *Service) RunJob(ctx context.Context, id string) error {
 		run.stop(time.Second)
 		return err
 	}
-	_ = os.WriteFile(fmt.Sprintf("%s/%d/oom_score_adj", proc.Root, j.EnginePID), []byte("500"), 0)
+	_ = os.WriteFile(fmt.Sprintf("%s/%d/oom_score_adj", proc.Root, j.EnginePID), []byte(engineOOMScoreAdj), 0)
 
 	cancelled := s.supervise(ctx, id, adapter, run)
 	if cancelled {

@@ -156,6 +156,9 @@ func (r *Ring) WriteTo(w io.Writer) (int64, error) {
 	return total, nil
 }
 
+// versionCheckTimeout bounds the version command run by BinaryCheck.
+const versionCheckTimeout = 20 * time.Second
+
 // BinaryCheck reports whether bin resolves on PATH and prints a version.
 func BinaryCheck(ctx context.Context, name, bin string, versionArgs ...string) Check {
 	path, err := exec.LookPath(bin)
@@ -165,7 +168,7 @@ func BinaryCheck(ctx context.Context, name, bin string, versionArgs ...string) C
 	if len(versionArgs) == 0 {
 		versionArgs = []string{"--version"}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, versionArgs...).CombinedOutput()
 	if err != nil {
