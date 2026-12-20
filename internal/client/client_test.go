@@ -175,3 +175,97 @@ func TestQuote(t *testing.T) {
 		}
 	}
 }
+
+func requestIDs(t *testing.T, runnerLog string) []string {
+	t.Helper()
+	var ids []string
+	for _, line := range strings.Split(runnerLog, "\n") {
+		f := strings.Fields(line)
+		for i := range f {
+			if f[i] == "--request-id" && i+1 < len(f) {
+				ids = append(ids, f[i+1])
+			}
+		}
+	}
+	return ids
+}
+
+func TestRetriedStartReusesRequestID(t *testing.T) {
+	for _, command := range []string{"start", "resume"} {
+		t.Run(command, func(t *testing.T) {
+			e := newEnv(t)
+			t.Setenv("STUB_SSH_DROPS", "1")
+			code, err := e.fwd.Forward(context.Background(), command, []string{"job-1"})
+			if err != nil || code != 0 {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			ids := requestIDs(t, e.read(t, "runner.log"))
+			if len(ids) != 2 || ids[0] != ids[1] || ids[0] == "" {
+				t.Fatalf("runner invocations carry request ids %v", ids)
+			}
+		})
+	}
+	e := newEnv(t)
+	if _, err := e.fwd.Forward(context.Background(), "start", []string{"--request-id", "mine"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := requestIDs(t, e.read(t, "runner.log")); len(ids) != 1 || ids[0] != "mine" {
+		t.Fatalf("request ids %v", ids)
+	}
+	if _, err := e.fwd.Forward(context.Background(), "status", []string{"job-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := requestIDs(t, e.read(t, "runner.log")); len(ids) != 1 {
+		t.Fatalf("read-only command got a request id: %v", ids)
+	}
+}
+
+func TestWebhookKeyVariableNotInherited(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("HOOK_KEY", "k3y-value")
+	e.vars["HOOK_KEY"] = "k3y-value"
+	prompt := filepath.Join(t.TempDir(), "p.md")
+	_ = os.WriteFile(prompt, []byte("x"), 0o600)
+	code, err := e.fwd.Forward(context.Background(), "start", []string{"--prompt-file", prompt,
+		"--webhook-url", "https://x.test", "--webhook-key-env", "HOOK_KEY"})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	log := e.read(t, "ssh.log")
+	if !strings.Contains(log, "ENV HOOK_KEY=\n") || strings.Contains(log, "ENV HOOK_KEY=k3y-value") {
+		t.Fatalf("key variable inherited:\n%s", log)
+	}
+}
+
+func TestHostStartingWithDashRejected(t *testing.T) {
+	e := newEnv(t)
+	e.fwd.T.Cfg.Host = "-oProxyCommand=evil"
+	if _, err := e.fwd.Forward(context.Background(), "status", []string{"job-1"}); err == nil || !strings.Contains(err.Error(), "must not start with '-'") {
+		t.Fatalf("got %v", err)
+	}
+	if err := e.fwd.T.Upload(context.Background(), "p.md", "/tmp/p.md"); err == nil {
+		t.Fatal("upload accepted a dash host")
+	}
+	if log := e.read(t, "ssh.log"); log != "" {
+		t.Fatalf("ssh or scp ran:\n%s", log)
+	}
+}
+
+func TestUploadPathWithColon(t *testing.T) {
+	e := newEnv(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("host:p.md", []byte("colon prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, err := e.fwd.Forward(context.Background(), "start", []string{"--prompt-file", "host:p.md"})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if !strings.Contains(e.read(t, "ssh.log"), "-- "+filepath.Join(dir, "host:p.md")+" ") {
+		t.Fatalf("local path not absolute:\n%s", e.read(t, "ssh.log"))
+	}
+	if !strings.Contains(e.read(t, "runner.log"), "PROMPT colon prompt") {
+		t.Fatal("prompt not uploaded")
+	}
+}

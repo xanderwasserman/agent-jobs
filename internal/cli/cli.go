@@ -8,7 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -232,12 +234,12 @@ func (o *optionalFloat) String() string {
 	if o.v == nil {
 		return ""
 	}
-	return fmt.Sprint(*o.v)
+	return strconv.FormatFloat(*o.v, 'f', -1, 64)
 }
 
 func (o *optionalFloat) Set(s string) error {
-	var f float64
-	if _, err := fmt.Sscanf(strings.TrimSpace(s), "%g", &f); err != nil {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return fmt.Errorf("invalid number %q", s)
 	}
 	o.v = &f

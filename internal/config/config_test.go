@@ -84,3 +84,19 @@ func TestDefaultDirs(t *testing.T) {
 		t.Fatalf("state dir %s", d)
 	}
 }
+
+func TestWorkerStopTimeout(t *testing.T) {
+	c := RunnerDefaults()
+	// 3 x 10s cancel grace + 15s drain + 2m code check + 4 x 15s webhook timeouts + 2s+4s+8s backoff.
+	if got, want := c.WorkerStopTimeout(), 30*time.Second+15*time.Second+2*time.Minute+60*time.Second+14*time.Second; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	c.CancelGrace.Duration = time.Minute
+	if c.WorkerStopTimeout() <= 3*time.Minute {
+		t.Fatal("stop timeout does not follow cancel_grace")
+	}
+	c.CodeCheckTimeout.Duration = 0
+	if err := c.Validate(); err == nil {
+		t.Fatal("zero code_check_timeout accepted")
+	}
+}

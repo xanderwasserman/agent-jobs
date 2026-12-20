@@ -20,7 +20,7 @@ Guidance for AI coding agents working on this repository. To install or use agen
 | `internal/reaper` | Optional stale dev-server reaper |
 | `internal/doctor` | Runner preflight checks |
 | `internal/proc`, `internal/fileutil` | `/proc` helpers, atomic writes, file locks |
-| `contrib/` | Example configs and systemd user units |
+| `contrib/` | Example configs (the systemd user units are written by `install.sh`) |
 | `examples/` | Template custom engine adapter and example forge hook |
 | `install.sh` | Installer for runner and client |
 

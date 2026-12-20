@@ -5,11 +5,13 @@ package codecheck
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/xanderwasserman/agent-jobs/internal/job"
@@ -30,22 +32,39 @@ type Checker struct {
 	Remote         string
 	LookupAttempts int
 	LookupDelay    time.Duration
-	Now            func() time.Time
+	// Timeout bounds the whole check, including git, gh and forge hook
+	// calls. Zero means no limit.
+	Timeout time.Duration
+	Now     func() time.Time
 }
 
 // New returns a checker using gh, or the forge hook when hookPath is set.
-func New(hookPath string, attempts int, delay time.Duration) *Checker {
+func New(hookPath string, attempts int, delay, timeout time.Duration) *Checker {
 	var f Forge = GitHub{}
 	if hookPath != "" {
 		f = Hook{Path: hookPath}
 	}
-	return &Checker{Forge: f, Remote: "origin", LookupAttempts: attempts, LookupDelay: delay, Now: time.Now}
+	return &Checker{Forge: f, Remote: "origin", LookupAttempts: attempts, LookupDelay: delay, Timeout: timeout, Now: time.Now}
+}
+
+// waitDelay bounds how long a killed command may keep its output pipes open.
+const waitDelay = 2 * time.Second
+
+// command returns a command that runs in its own process group, which is
+// killed as a whole when ctx ends, so helpers such as ssh or credential
+// programs cannot keep a check alive.
+func command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = waitDelay
+	return cmd
 }
 
 type gitRunner struct{ dir string }
 
 func (g gitRunner) run(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", g.dir}, args...)...)
+	cmd := command(ctx, "git", append([]string{"-C", g.dir}, args...)...)
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
 		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=20")
@@ -59,10 +78,21 @@ func (g gitRunner) run(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimRight(stdout.String(), "\n"), nil
 }
 
-// Check runs the verification and always returns a verdict.
+// Check runs the verification and always returns a verdict. A check that
+// exceeds Timeout fails with a reason saying so.
 func (c *Checker) Check(ctx context.Context, o Options) job.CodeCheck {
 	v := job.CodeCheck{Dir: o.Dir, CheckedAt: c.now()}
-	if reason := c.check(ctx, o, &v); reason != "" {
+	if c.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
+		defer cancel()
+	}
+	reason := c.check(ctx, o, &v)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		v.OK, v.Reason = false, fmt.Sprintf("code check timed out after %s (%s)", c.Timeout, reason)
+		return v
+	}
+	if reason != "" {
 		v.OK, v.Reason = false, reason
 		return v
 	}

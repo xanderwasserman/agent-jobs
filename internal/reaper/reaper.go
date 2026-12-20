@@ -37,6 +37,8 @@ type Reaper struct {
 	ActiveJobs map[string]bool
 	List       func(uid int) ([]proc.Info, error)
 	Kill       func(pid int, sig syscall.Signal) error
+	// Alive reports whether pid still is the process that started at start.
+	Alive func(pid int, start uint64) bool
 }
 
 // Compile turns pattern strings into regular expressions.
@@ -52,8 +54,21 @@ func Compile(patterns []string) ([]*regexp.Regexp, error) {
 	return out, nil
 }
 
-// Select returns stale processes that match a pattern, are older than MaxAge,
-// and are not part of an active job.
+// jobMarker returns the AGENT_JOBS_JOB_ID a process inherited from a job's
+// engine, or "".
+func jobMarker(p proc.Info) string {
+	for _, kv := range p.Environ {
+		if id, ok := strings.CutPrefix(kv, "AGENT_JOBS_JOB_ID="); ok {
+			return id
+		}
+	}
+	return ""
+}
+
+// Select returns leftovers of finished jobs: processes that carry the job
+// marker of a job that is no longer active, have no controlling terminal,
+// match a pattern and are older than MaxAge. Processes a person started
+// outside agent-jobs carry no marker and are never selected.
 func (r Reaper) Select() ([]proc.Info, error) {
 	list := r.List
 	if list == nil {
@@ -66,13 +81,13 @@ func (r Reaper) Select() ([]proc.Info, error) {
 	self := os.Getpid()
 	var out []proc.Info
 	for _, p := range procs {
-		if p.PID == self || len(p.Argv) == 0 || p.Age < r.MaxAge {
+		if p.PID == self || len(p.Argv) == 0 || p.Start == 0 || p.TTY != 0 || p.Age < r.MaxAge {
 			continue
 		}
 		if slices.Contains(wrappers, filepath.Base(p.Argv[0])) {
 			continue
 		}
-		if r.inActiveJob(p) {
+		if jobMarker(p) == "" || r.inActiveJob(p) {
 			continue
 		}
 		cmdline := strings.Join(p.Argv, " ")
@@ -87,10 +102,8 @@ func (r Reaper) Select() ([]proc.Info, error) {
 }
 
 func (r Reaper) inActiveJob(p proc.Info) bool {
-	for _, kv := range p.Environ {
-		if id, ok := strings.CutPrefix(kv, "AGENT_JOBS_JOB_ID="); ok && r.ActiveJobs[id] {
-			return true
-		}
+	if r.ActiveJobs[jobMarker(p)] {
+		return true
 	}
 	for id := range r.ActiveJobs {
 		if strings.Contains(p.Cgroup, "agent-jobs-job-"+id+"-") {
@@ -101,7 +114,8 @@ func (r Reaper) inActiveJob(p proc.Info) bool {
 }
 
 // Run selects stale processes and, unless dryRun, sends SIGTERM and then
-// SIGKILL to any that survive the grace period.
+// SIGKILL to any that survive the grace period. Each signal is sent only
+// after checking that the pid still belongs to the selected process.
 func (r Reaper) Run(dryRun bool) ([]Candidate, error) {
 	procs, err := r.Select()
 	if err != nil {
@@ -111,23 +125,34 @@ func (r Reaper) Run(dryRun bool) ([]Candidate, error) {
 	if kill == nil {
 		kill = syscall.Kill
 	}
+	alive := r.Alive
+	if alive == nil {
+		alive = proc.Alive
+	}
 	out := make([]Candidate, 0, len(procs))
-	for _, p := range procs {
+	signalled := make([]bool, len(procs))
+	for i, p := range procs {
 		c := Candidate{PID: p.PID, Age: p.Age, Command: strings.Join(p.Argv, " "), Action: "would terminate"}
-		if !dryRun {
+		switch {
+		case dryRun:
+		case !alive(p.PID, p.Start):
+			c.Action = "skipped (process exited)"
+		default:
 			c.Action = "terminated"
 			if err := kill(p.PID, syscall.SIGTERM); err != nil {
 				c.Action = "error: " + err.Error()
+			} else {
+				signalled[i] = true
 			}
 		}
 		out = append(out, c)
 	}
-	if dryRun || len(procs) == 0 {
+	if dryRun || !slices.Contains(signalled, true) {
 		return out, nil
 	}
 	time.Sleep(r.Grace)
 	for i, p := range procs {
-		if proc.Alive(p.PID, p.Start) && kill(p.PID, syscall.SIGKILL) == nil {
+		if signalled[i] && alive(p.PID, p.Start) && kill(p.PID, syscall.SIGKILL) == nil {
 			out[i].Action = "killed"
 		}
 	}

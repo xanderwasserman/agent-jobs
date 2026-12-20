@@ -111,3 +111,16 @@ func TestClientErrors(t *testing.T) {
 		t.Fatalf("internal command forwarded: %+v", r)
 	}
 }
+
+func TestOptionalFloat(t *testing.T) {
+	for _, bad := range []string{"1.5x", "NaN", "inf", "-Inf", "", "1 2"} {
+		var o optionalFloat
+		if err := o.Set(bad); err == nil {
+			t.Errorf("Set(%q) accepted", bad)
+		}
+	}
+	var o optionalFloat
+	if err := o.Set(" 0.004 "); err != nil || *o.v != 0.004 || o.String() != "0.004" {
+		t.Fatalf("Set(0.004): %v %q", err, o.String())
+	}
+}

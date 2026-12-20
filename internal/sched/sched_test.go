@@ -3,6 +3,8 @@ package sched
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -70,4 +72,23 @@ func TestWorkdirLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	again.Unlock()
+}
+
+func TestWorkdirLockPathResolvesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	s := Scheduler{Dir: dir}
+	if s.WorkdirLockPath(link) != s.WorkdirLockPath(real) || s.WorkdirLockPath(real+"/") != s.WorkdirLockPath(real) {
+		t.Fatal("paths to the same checkout use different locks")
+	}
+	if s.WorkdirLockPath(filepath.Join(dir, "missing")) == s.WorkdirLockPath(real) {
+		t.Fatal("unresolvable path collided")
+	}
 }

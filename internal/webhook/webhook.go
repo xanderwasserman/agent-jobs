@@ -73,7 +73,7 @@ func ValidateScheme(s string) error {
 }
 
 // NormalizeKey trims a trailing newline from a key read from stdin and
-// rejects empty or multi-line keys.
+// rejects empty or multi-line keys and keys holding control characters.
 func NormalizeKey(raw []byte) ([]byte, error) {
 	key := bytes.TrimRight(raw, "\r\n")
 	if len(bytes.TrimSpace(key)) == 0 {
@@ -81,6 +81,9 @@ func NormalizeKey(raw []byte) ([]byte, error) {
 	}
 	if bytes.ContainsAny(key, "\r\n") {
 		return nil, errors.New("webhook key must be a single line")
+	}
+	if bytes.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return nil, errors.New("webhook key must not contain control characters")
 	}
 	return key, nil
 }
@@ -147,8 +150,10 @@ type Sender struct {
 	Backoff  time.Duration
 }
 
-// Send posts payload to the configured webhook and returns the outcome. The
-// key is placed in a request header in memory only and never in any error.
+// Send posts payload to the configured webhook and returns the outcome. Only
+// HTTP 200 counts as delivered; any other response or a transport error is
+// retried. The key is placed in a request header in memory only and never in
+// any error.
 func (s Sender) Send(ctx context.Context, w job.Webhook, key []byte, payload Payload) job.Notification {
 	n := job.Notification{Event: payload.Event, At: time.Now().UTC()}
 	body, err := json.Marshal(payload)
@@ -166,7 +171,7 @@ func (s Sender) Send(ctx context.Context, w job.Webhook, key []byte, payload Pay
 		n.Attempts = i
 		code, err := s.post(ctx, client, w, key, body)
 		n.StatusCode = code
-		if err == nil && code >= 200 && code < 300 {
+		if err == nil && code == http.StatusOK {
 			n.Delivered, n.Error = true, ""
 			return n
 		}
@@ -174,9 +179,6 @@ func (s Sender) Send(ctx context.Context, w job.Webhook, key []byte, payload Pay
 			n.Error = err.Error()
 		} else {
 			n.Error = fmt.Sprintf("HTTP %d", code)
-			if !retryable(code) {
-				return n
-			}
 		}
 		if i < attempts {
 			select {
@@ -216,11 +218,6 @@ func (s Sender) post(ctx context.Context, client *http.Client, w job.Webhook, ke
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 	return resp.StatusCode, nil
-}
-
-// retryable reports whether an HTTP status may succeed on a later attempt.
-func retryable(code int) bool {
-	return code >= 500 || code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
 }
 
 func sanitize(err error, key []byte) error {

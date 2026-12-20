@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xanderwasserman/agent-jobs/internal/job"
 )
 
 func TestSystemdArgsForwardEnvByName(t *testing.T) {
@@ -14,7 +16,7 @@ func TestSystemdArgsForwardEnvByName(t *testing.T) {
 	args := Systemd{}.Args(Spec{
 		Unit: "agent-jobs-job-x-a1.service", Description: "d", Args: []string{"/bin/agent-jobs", "run-job", "x"},
 		ForwardEnv: []string{"AJ_TEST_TOKEN", "AJ_TEST_UNSET"}, LogPath: "/tmp/log",
-		MemoryHigh: "3584M", MemoryMax: "4608M", MemorySwapMax: "1G",
+		MemoryHigh: "3584M", MemoryMax: "4608M", MemorySwapMax: "1G", StopTimeout: 74500 * time.Millisecond,
 	})
 	joined := strings.Join(args, " ")
 	if strings.Contains(joined, "super-secret-value") {
@@ -22,6 +24,7 @@ func TestSystemdArgsForwardEnvByName(t *testing.T) {
 	}
 	for _, want := range []string{"--user", "--unit=agent-jobs-job-x-a1.service", "--setenv=AJ_TEST_TOKEN ",
 		"--property=MemoryHigh=3584M", "--property=MemoryMax=4608M", "--property=MemorySwapMax=1G",
+		"--property=OOMPolicy=continue", "--property=TimeoutStopSec=75s", "--property=KillMode=mixed",
 		"-- /bin/agent-jobs run-job x"} {
 		if !strings.Contains(joined+" ", want) {
 			t.Errorf("args lack %q: %s", want, joined)
@@ -81,3 +84,18 @@ func TestDirectLaunch(t *testing.T) {
 }
 
 func sleep() { <-time.After(10 * time.Millisecond) }
+
+func TestSystemdArgsStopTimeoutFloor(t *testing.T) {
+	joined := strings.Join(Systemd{}.Args(Spec{Unit: "u", Args: []string{"x"}}), " ")
+	if !strings.Contains(joined, "--property=TimeoutStopSec=1s") {
+		t.Fatalf("args %s", joined)
+	}
+}
+
+func TestJobOOMKillsIgnoresSharedCgroups(t *testing.T) {
+	for _, j := range []*job.Job{{Launcher: "direct"}, {Launcher: "systemd"}, {Launcher: "systemd", Unit: "agent-jobs-job-none-a1.service"}} {
+		if n := JobOOMKills(j); n != -1 {
+			t.Errorf("%+v: got %d, want -1", j, n)
+		}
+	}
+}

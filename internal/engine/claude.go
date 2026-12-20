@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -40,8 +42,8 @@ func (c *Claude) Validate(r *Request) error {
 	if r.Effort != "" && !slices.Contains(Efforts, r.Effort) {
 		return fmt.Errorf("invalid --effort %q for claude (want one of %s)", r.Effort, strings.Join(Efforts, ", "))
 	}
-	if r.BudgetUSD != nil && *r.BudgetUSD <= 0 {
-		return errors.New("--budget-usd must be positive")
+	if b := r.BudgetUSD; b != nil && (math.IsNaN(*b) || math.IsInf(*b, 0) || *b <= 0) {
+		return errors.New("--budget-usd must be a positive number")
 	}
 	return nil
 }
@@ -78,7 +80,7 @@ func (c *Claude) Command(r Request) (Invocation, error) {
 		args = append(args, "--effort", r.Effort)
 	}
 	if r.BudgetUSD != nil {
-		args = append(args, "--max-budget-usd", fmt.Sprintf("%.2f", *r.BudgetUSD))
+		args = append(args, "--max-budget-usd", strconv.FormatFloat(*r.BudgetUSD, 'f', -1, 64))
 	}
 	args = append(args, c.ExtraArgs...)
 	return Invocation{Args: args, Stdin: prompt}, nil

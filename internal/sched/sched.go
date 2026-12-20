@@ -21,9 +21,14 @@ type Scheduler struct {
 	Poll  time.Duration
 }
 
-// WorkdirLockPath returns the lock file guarding a checkout.
+// WorkdirLockPath returns the lock file guarding a checkout. Symlinks are
+// resolved so every path to the same directory shares one lock.
 func (s Scheduler) WorkdirLockPath(workdir string) string {
-	sum := sha256.Sum256([]byte(filepath.Clean(workdir)))
+	key := filepath.Clean(workdir)
+	if resolved, err := filepath.EvalSymlinks(key); err == nil {
+		key = resolved
+	}
+	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(s.Dir, "workdir-"+hex.EncodeToString(sum[:8])+".lock")
 }
 

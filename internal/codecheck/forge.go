@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -54,7 +53,7 @@ func (g GitHub) FindPR(ctx context.Context, q Query) (*PR, error) {
 	if q.Repo != "" {
 		args = append(args, "--repo", q.Repo)
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := command(ctx, bin, args...)
 	cmd.Dir = q.Dir
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", "NO_COLOR=1")
 	var stdout, stderr bytes.Buffer
@@ -112,7 +111,7 @@ func (h Hook) Name() string { return "forge hook" }
 
 // FindPR implements Forge.
 func (h Hook) FindPR(ctx context.Context, q Query) (*PR, error) {
-	cmd := exec.CommandContext(ctx, h.Path)
+	cmd := command(ctx, h.Path)
 	cmd.Dir = q.Dir
 	cmd.Env = append(os.Environ(),
 		"AGENT_JOBS_REPO="+q.Repo, "AGENT_JOBS_BRANCH="+q.Branch,

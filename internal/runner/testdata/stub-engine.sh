@@ -39,6 +39,15 @@ noresult)
 oom)
 	kill -9 $$
 	;;
+childoom)
+	sh -c 'kill -9 $$' || true
+	if [ "${STUB_CHILD_OOM_RESULT:-success}" = success ]; then
+		emit_result success false "survived"
+	else
+		emit_result error_during_execution true "test runner was killed"
+		exit 1
+	fi
+	;;
 hang)
 	emit_result success false "done"
 	sleep 60

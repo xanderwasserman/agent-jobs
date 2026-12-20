@@ -100,7 +100,7 @@ func (s *Service) RunJob(ctx context.Context, id string) error {
 	adapter, err := s.Engines.Get(j.Engine)
 	if err != nil {
 		_, ferr := s.finish(context.WithoutCancel(ctx), id, func(j *job.Job) { j.Status, j.Note = job.Failed, err.Error() })
-		return errors.Join(err, ferr)
+		return errors.Join(err, finishedElsewhere(ferr))
 	}
 
 	wdLock, err := s.Sched.AcquireWorkdir(ctx, j.Workdir)
@@ -129,7 +129,7 @@ func (s *Service) RunJob(ctx context.Context, id string) error {
 	if err != nil {
 		return s.failEarly(ctx, id, "could not start engine: "+err.Error())
 	}
-	oomBefore := s.OOMKills()
+	oomBefore := s.OOMKills(j)
 	j, err = s.Store.Update(id, func(j *job.Job) error {
 		now := s.now()
 		j.Status, j.StartedAt = job.Running, &now
@@ -267,6 +267,11 @@ func (s *Service) supervise(ctx context.Context, id string, adapter engine.Adapt
 		case <-run.done:
 			return false
 		case <-ctx.Done():
+			select {
+			case <-run.done:
+				return false
+			default:
+			}
 			run.stop(s.Cfg.CancelGrace.Duration)
 			return true
 		case <-ticker.C:
@@ -318,59 +323,83 @@ func exitInfo(err error, ps *os.ProcessState) (int, syscall.Signal) {
 	return ps.ExitCode(), 0
 }
 
-func (s *Service) complete(ctx context.Context, id string, adapter engine.Adapter, run *engineRun, cancelled bool, oomBefore int) error {
-	cur, err := s.Store.Load(id)
-	if err != nil {
-		return err
-	}
-	res := parseLog(adapter, cur.LogPath)
-	code, sig := exitInfo(run.waitErr, run.cmd.ProcessState)
-	run.mu.Lock()
-	killedByUs, resultSeen := run.killedByUs, !run.resultAt.IsZero()
-	run.mu.Unlock()
-	oomAfter := s.OOMKills()
-	oomKilled := oomBefore >= 0 && oomAfter > oomBefore
-	stderrTail := lastLine(s.Store.Path(id, fmt.Sprintf("attempt-%d.stderr.log", cur.Attempt)))
+// outcome is what the worker observed about a finished engine run.
+type outcome struct {
+	jobID           string
+	result          engine.Result
+	exitCode        int
+	signal          syscall.Signal
+	stopped         bool
+	cancelRequested bool
+	killedByUs      bool
+	resultSeen      bool
+	oomBefore       int
+	oomAfter        int
+	stderrTail      string
+}
 
-	var verdict *job.CodeCheck
-	status, note := job.Failed, ""
+func (o outcome) oomKilled() bool { return o.oomBefore >= 0 && o.oomAfter > o.oomBefore }
+
+// classify turns an outcome into a status, note and exit code. The order is
+// fixed: a reported success wins, so an engine that survives the OOM kill of
+// a child and finishes still succeeds; then an explicit cancel; then OOM
+// evidence, which a stop caused by the OOM must not mask; then a worker stop;
+// then reported failures and plain exits.
+func classify(o outcome) (job.Status, string, int) {
+	res, code := o.result, o.exitCode
+	resume := "resume with: agent-jobs resume " + o.jobID
 	switch {
-	case cancelled:
-		status, note = job.Interrupted, fmt.Sprintf("worker was stopped (shutdown or unit stop); resume with: agent-jobs resume %s", id)
-		if c, err := s.Store.Load(id); err == nil && c.CancelRequested {
-			status, note = job.Cancelled, "cancelled by request"
-		}
 	case res.Found && res.Success:
-		status = job.Succeeded
-		code = 0
-		if killedByUs && resultSeen {
-			note = "engine did not exit after reporting its result; stopped after the grace period"
+		if o.killedByUs && o.resultSeen {
+			return job.Succeeded, "engine did not exit after reporting its result; stopped after the grace period", 0
 		}
+		return job.Succeeded, "", 0
+	case o.cancelRequested:
+		return job.Cancelled, "cancelled by request", code
+	case o.oomKilled():
+		return job.OOM, fmt.Sprintf("engine was killed by the out-of-memory killer (cgroup oom_kill counter rose from %d to %d); %s",
+			o.oomBefore, o.oomAfter, resume), code
+	case o.stopped:
+		return job.Interrupted, "worker was stopped (shutdown or unit stop); " + resume, code
 	case res.Found:
-		note = "engine reported failure"
+		note := "engine reported failure"
 		if res.Error != "" {
 			note += ": " + engine.OneLine(res.Error, 500)
 		}
 		if code == 0 {
 			code = 1
 		}
-	case oomKilled || (!killedByUs && (code == 137 || sig == syscall.SIGKILL)):
-		status = job.OOM
-		evidence := "exit code 137"
-		if oomKilled {
-			evidence = fmt.Sprintf("cgroup oom_kill counter rose from %d to %d", oomBefore, oomAfter)
-		}
-		note = fmt.Sprintf("engine was killed by the out-of-memory killer (%s); resume with: agent-jobs resume %s", evidence, id)
+		return job.Failed, note, code
+	case !o.killedByUs && (code == 137 || o.signal == syscall.SIGKILL):
+		return job.OOM, "engine was killed by the out-of-memory killer (exit code 137); " + resume, code
 	default:
-		note = fmt.Sprintf("engine exited with code %d without reporting a result", code)
+		note := fmt.Sprintf("engine exited with code %d without reporting a result", code)
 		if res.Error != "" {
 			note += " (" + engine.OneLine(res.Error, 300) + ")"
 		}
-		if stderrTail != "" {
-			note += ": " + engine.OneLine(stderrTail, 300)
+		if o.stderrTail != "" {
+			note += ": " + engine.OneLine(o.stderrTail, 300)
 		}
+		return job.Failed, note, code
 	}
+}
 
+func (s *Service) complete(ctx context.Context, id string, adapter engine.Adapter, run *engineRun, stopped bool, oomBefore int) error {
+	cur, err := s.Store.Load(id)
+	if err != nil {
+		return err
+	}
+	o := outcome{jobID: id, result: parseLog(adapter, cur.LogPath), stopped: stopped, cancelRequested: cur.CancelRequested,
+		oomBefore: oomBefore, oomAfter: s.OOMKills(cur),
+		stderrTail: lastLine(s.Store.Path(id, fmt.Sprintf("attempt-%d.stderr.log", cur.Attempt)))}
+	o.exitCode, o.signal = exitInfo(run.waitErr, run.cmd.ProcessState)
+	run.mu.Lock()
+	o.killedByUs, o.resultSeen = run.killedByUs, !run.resultAt.IsZero()
+	run.mu.Unlock()
+	status, note, code := classify(o)
+	res := o.result
+
+	var verdict *job.CodeCheck
 	summary := engine.Truncate(strings.TrimSpace(res.Summary), maxSummaryBytes)
 	if status == job.Succeeded && cur.Kind == job.KindCode {
 		opts := codecheck.Options{Dir: cur.Workdir}
@@ -399,6 +428,14 @@ func (s *Service) complete(ctx context.Context, id string, adapter engine.Adapte
 		j.CostUSD, j.Usage, j.NumTurns, j.DurationMS = res.CostUSD, res.Usage, res.NumTurns, res.DurationMS
 		j.CodeCheck = verdict
 	})
+	return finishedElsewhere(err)
+}
+
+// finishedElsewhere treats a job already finished by cancel or sweep as done.
+func finishedElsewhere(err error) error {
+	if errors.Is(err, ErrNotActive) {
+		return nil
+	}
 	return err
 }
 
@@ -434,7 +471,7 @@ func (s *Service) abort(ctx context.Context, id, while string, cause error) erro
 			j.Status, j.Note = job.Failed, fmt.Sprintf("error %s: %v", while, cause)
 		}
 	})
-	return err
+	return finishedElsewhere(err)
 }
 
 func (s *Service) failEarly(ctx context.Context, id, note string) error {
@@ -444,7 +481,7 @@ func (s *Service) failEarly(ctx context.Context, id, note string) error {
 		j.ExitCode = &c
 	})
 	if err != nil {
-		return err
+		return finishedElsewhere(err)
 	}
 	return errors.New(note)
 }

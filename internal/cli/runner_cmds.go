@@ -32,6 +32,16 @@ func (a *App) service(ctx context.Context) (*runner.Service, error) {
 	return runner.New(ctx, cfg)
 }
 
+// workerService builds a service for commands that never launch a worker,
+// skipping launcher detection.
+func (a *App) workerService() (*runner.Service, error) {
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	return runner.NewWithoutLauncher(cfg)
+}
+
 func (a *App) store() (*job.Store, config.Runner, error) {
 	cfg, err := a.loadConfig()
 	if err != nil {
@@ -65,6 +75,7 @@ func (a *App) cmdStart(ctx context.Context, args []string) error {
 	fs.StringVar(&o.WebhookHeader, "webhook-auth-header", webhook.DefaultHeader, "header carrying the webhook key")
 	fs.StringVar(&o.WebhookScheme, "webhook-auth-scheme", webhook.DefaultScheme, "scheme prefix for the key; empty sends the raw key")
 	fs.BoolVar(&jsonOut, "json", false, "print the job record instead of just the id")
+	fs.StringVar(&o.RequestID, "request-id", "", "idempotency key: repeating a start with the same key returns the first job (set by agent-jobs client)")
 	positional, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -238,6 +249,7 @@ func (a *App) cmdResume(ctx context.Context, args []string) error {
 	fs.StringVar(&o.PromptFile, "prompt-file", "", "follow-up prompt (default: a continuation prompt)")
 	fs.StringVar(&o.Model, "model", "", "switch model for this attempt")
 	fs.StringVar(&o.Effort, "effort", "", "switch effort for this attempt")
+	fs.StringVar(&o.RequestID, "request-id", "", "idempotency key: repeating a resume with the same key starts no new attempt (set by agent-jobs client)")
 	positional, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -268,7 +280,7 @@ func (a *App) cmdCancel(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	svc, err := a.service(ctx)
+	svc, err := a.workerService()
 	if err != nil {
 		return err
 	}
@@ -286,7 +298,7 @@ func (a *App) cmdSweep(ctx context.Context, args []string) error {
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	svc, err := a.service(ctx)
+	svc, err := a.workerService()
 	if err != nil {
 		return err
 	}
@@ -403,7 +415,7 @@ func (a *App) cmdCheckCode(ctx context.Context, args []string) error {
 	} else if o.Dir, err = runner.ResolveWorkdir(o.Dir); err != nil {
 		return err
 	}
-	checker := codecheck.New(cfg.ForgeHook, cfg.PRLookupAttempts, cfg.PRLookupDelay.Duration)
+	checker := codecheck.New(cfg.ForgeHook, cfg.PRLookupAttempts, cfg.PRLookupDelay.Duration, cfg.CodeCheckTimeout.Duration)
 	v := checker.Check(ctx, o)
 	if err := a.printJSON(v); err != nil {
 		return err
@@ -491,7 +503,7 @@ func (a *App) cmdRunJob(ctx context.Context, args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
-	svc, err := a.service(ctx)
+	svc, err := a.workerService()
 	if err != nil {
 		return err
 	}

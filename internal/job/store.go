@@ -30,7 +30,7 @@ type Store struct {
 
 // NewStore creates the store layout under root with private permissions.
 func NewStore(root string) (*Store, error) {
-	for _, d := range []string{root, filepath.Join(root, "jobs"), filepath.Join(root, "locks")} {
+	for _, d := range []string{root, filepath.Join(root, "jobs"), filepath.Join(root, "locks"), filepath.Join(root, "requests")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
 		}
@@ -145,4 +145,32 @@ func (s *Store) ReadWebhookKey(id string) ([]byte, error) {
 		return nil, nil
 	}
 	return data, err
+}
+
+// LockRequest locks the idempotency key token and returns the id of the job
+// already created for it, or "" if there is none. The caller holds the lock
+// while creating the job and recording it with RecordRequest.
+func (s *Store) LockRequest(token string) (*fileutil.Lock, string, error) {
+	if !ValidID(token) {
+		return nil, "", fmt.Errorf("invalid request id %q", token)
+	}
+	lock, err := fileutil.LockFile(filepath.Join(s.Root, "requests", token+".lock"))
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := os.ReadFile(filepath.Join(s.Root, "requests", token))
+	switch {
+	case err == nil:
+		return lock, strings.TrimSpace(string(data)), nil
+	case errors.Is(err, os.ErrNotExist):
+		return lock, "", nil
+	default:
+		lock.Unlock()
+		return nil, "", err
+	}
+}
+
+// RecordRequest maps the idempotency key token to job id.
+func (s *Store) RecordRequest(token, id string) error {
+	return fileutil.WriteAtomic(filepath.Join(s.Root, "requests", token), []byte(id+"\n"), 0o600)
 }

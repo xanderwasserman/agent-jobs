@@ -116,7 +116,14 @@ type Job struct {
 	EngineStart     uint64 `json:"engine_start,omitempty"`
 	CancelRequested bool   `json:"cancel_requested,omitempty"`
 
-	CreatedAt  time.Time  `json:"created_at"`
+	// RequestID is the idempotency key of the start request.
+	RequestID string `json:"request_id,omitempty"`
+	// ResumeRequestID is the idempotency key of the latest resume request.
+	ResumeRequestID string `json:"resume_request_id,omitempty"`
+
+	CreatedAt time.Time `json:"created_at"`
+	// QueuedAt is when the current attempt was queued.
+	QueuedAt   time.Time  `json:"queued_at"`
 	StartedAt  *time.Time `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at"`
 	StalledAt  *time.Time `json:"stalled_at,omitempty"`

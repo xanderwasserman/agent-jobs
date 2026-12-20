@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -252,7 +253,7 @@ func TestGitHubForge(t *testing.T) {
 	head := commitOnBranch(t, dir, "feat", true)
 	fakeGH(t, `[{"number":4,"url":"https://example.test/pr/4","state":"CLOSED","isDraft":false,"headRefOid":"`+head+`","headRefName":"feat"},`+
 		`{"number":5,"url":"https://example.test/pr/5","state":"OPEN","isDraft":true,"headRefOid":"`+head+`","headRefName":"feat"}]`, 0)
-	v := New("", 1, 0).Check(context.Background(), Options{Dir: dir, Repo: "owner/name"})
+	v := New("", 1, 0, time.Minute).Check(context.Background(), Options{Dir: dir, Repo: "owner/name"})
 	if !v.OK || v.PRNumber != 5 || !v.PRDraft || v.Repo != "owner/name" {
 		t.Fatalf("got %+v", v)
 	}
@@ -262,7 +263,7 @@ func TestGitHubForgeError(t *testing.T) {
 	dir, _ := newRepo(t)
 	commitOnBranch(t, dir, "feat", true)
 	fakeGH(t, "", 1)
-	v := New("", 2, 0).Check(context.Background(), Options{Dir: dir})
+	v := New("", 2, 0, time.Minute).Check(context.Background(), Options{Dir: dir})
 	if v.OK || v.Reason != "could not verify PR (gh: HTTP 401: Bad credentials)" {
 		t.Fatalf("got %+v", v)
 	}
@@ -277,7 +278,7 @@ func TestForgeHook(t *testing.T) {
 	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	v := New(hook, 1, 0).Check(context.Background(), Options{Dir: dir})
+	v := New(hook, 1, 0, time.Minute).Check(context.Background(), Options{Dir: dir})
 	if !v.OK || v.PRNumber != 12 || v.PRState != "OPEN" || v.HeadSHA != head {
 		t.Fatalf("got %+v", v)
 	}
@@ -293,5 +294,36 @@ func TestRepoFromURL(t *testing.T) {
 		if got := RepoFromURL(in); got != want {
 			t.Errorf("RepoFromURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestCheckTimeoutForgeHook(t *testing.T) {
+	dir, _ := newRepo(t)
+	commitOnBranch(t, dir, "feat", true)
+	hook := filepath.Join(t.TempDir(), "hook")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	v := New(hook, 3, 0, 500*time.Millisecond).Check(context.Background(), Options{Dir: dir})
+	if v.OK || !strings.HasPrefix(v.Reason, "code check timed out after 500ms") {
+		t.Fatalf("got %+v", v)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("check took %s", d)
+	}
+}
+
+func TestCheckTimeoutGitRemote(t *testing.T) {
+	dir, _ := newRepo(t)
+	commitOnBranch(t, dir, "feat", true)
+	git(t, dir, "config", "remote.origin.uploadpack", "sleep 30; git-upload-pack")
+	start := time.Now()
+	v := New("", 1, 0, 500*time.Millisecond).Check(context.Background(), Options{Dir: dir, NoPRCheck: true})
+	if v.OK || !strings.HasPrefix(v.Reason, "code check timed out after 500ms") {
+		t.Fatalf("got %+v", v)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("check took %s", d)
 	}
 }

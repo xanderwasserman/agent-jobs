@@ -10,13 +10,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/xanderwasserman/agent-jobs/internal/config"
 	"github.com/xanderwasserman/agent-jobs/internal/doctor"
 	"github.com/xanderwasserman/agent-jobs/internal/engine"
+	"github.com/xanderwasserman/agent-jobs/internal/job"
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -34,6 +37,8 @@ type Transport struct {
 	SCP    string
 	Stderr io.Writer
 	Sleep  func(time.Duration)
+	// Scrub names environment variables that ssh and scp must not inherit.
+	Scrub []string
 }
 
 // NewTransport returns a transport for cfg.
@@ -47,6 +52,28 @@ func (t *Transport) baseOpts() []string {
 		opts = append(opts, "-o", o)
 	}
 	return opts
+}
+
+// env returns the environment for ssh and scp without the scrubbed variables.
+func (t *Transport) env() []string {
+	out := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(t.Scrub, name) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func (t *Transport) checkHost() error {
+	switch {
+	case t.Cfg.Host == "":
+		return ErrNoHost
+	case strings.HasPrefix(t.Cfg.Host, "-"):
+		return fmt.Errorf("invalid runner host %q: it must not start with '-'", t.Cfg.Host)
+	}
+	return nil
 }
 
 // Quote returns s quoted for a POSIX shell.
@@ -69,16 +96,18 @@ func (t *Transport) RemoteCommand(args ...string) string {
 }
 
 // Exec runs a remote shell command, retrying ssh connection failures. It
-// returns the remote exit code.
+// returns the remote exit code. A retry may repeat a command that already ran
+// before the connection dropped, so callers only pass idempotent commands.
 func (t *Transport) Exec(ctx context.Context, remote string, stdin []byte, stdout, stderr io.Writer) (int, error) {
-	if t.Cfg.Host == "" {
-		return 1, ErrNoHost
+	if err := t.checkHost(); err != nil {
+		return 1, err
 	}
 	args := append(t.baseOpts(), t.Cfg.Host, "--", remote)
 	var lastErr string
 	for attempt := 1; attempt <= t.Cfg.Retries; attempt++ {
 		var outBuf, errBuf bytes.Buffer
 		cmd := exec.CommandContext(ctx, t.SSH, args...)
+		cmd.Env = t.env()
 		cmd.Stdin = bytes.NewReader(stdin)
 		cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
 		err := cmd.Run()
@@ -117,15 +146,22 @@ func (t *Transport) Output(ctx context.Context, remote string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// Upload copies a local file to a path on the runner, retrying failures.
+// Upload copies a local file to a path on the runner, retrying failures. The
+// local path is made absolute so scp never reads a ':' in it as a host.
 func (t *Transport) Upload(ctx context.Context, local, remote string) error {
-	if t.Cfg.Host == "" {
-		return ErrNoHost
+	if err := t.checkHost(); err != nil {
+		return err
+	}
+	local, err := filepath.Abs(local)
+	if err != nil {
+		return err
 	}
 	args := append(append([]string{"-q"}, t.baseOpts()...), "--", local, t.Cfg.Host+":"+remote)
 	var lastErr string
 	for attempt := 1; attempt <= t.Cfg.Retries; attempt++ {
-		out, err := exec.CommandContext(ctx, t.SCP, args...).CombinedOutput()
+		cmd := exec.CommandContext(ctx, t.SCP, args...)
+		cmd.Env = t.env()
+		out, err := cmd.CombinedOutput()
 		if err == nil {
 			return nil
 		}
@@ -177,10 +213,17 @@ func hasFlag(args []string, name string) bool {
 	return idx >= 0
 }
 
+// idempotencyKeyed are the commands that create work on the runner. The
+// client adds a --request-id so a retried ssh call cannot repeat them.
+var idempotencyKeyed = map[string]bool{"start": true, "submit": true, "resume": true}
+
 // Forward runs command with args on the runner and returns the exit code.
 func (f *Forwarder) Forward(ctx context.Context, command string, args []string) (int, error) {
 	args = append([]string{}, args...)
 	var stdin []byte
+	if idempotencyKeyed[command] && !hasFlag(args, "request-id") {
+		args = append(args, "--request-id", job.NewUUID())
+	}
 
 	if keyEnv, idx, span := flagValue(args, "webhook-key-env"); idx >= 0 {
 		if !envName.MatchString(keyEnv) {
@@ -193,6 +236,7 @@ func (f *Forwarder) Forward(ctx context.Context, command string, args []string) 
 		if strings.TrimSpace(key) == "" {
 			return 2, fmt.Errorf("environment variable %s is unset or empty", keyEnv)
 		}
+		f.T.Scrub = append(f.T.Scrub, keyEnv)
 		args = append(args[:idx], args[idx+span:]...)
 		args = append(args, "--webhook-key-stdin")
 		stdin = []byte(key + "\n")

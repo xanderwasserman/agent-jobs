@@ -54,13 +54,17 @@ func TestClaudeCommand(t *testing.T) {
 	}
 	argv := strings.Join(inv.Args, " ")
 	for _, want := range []string{"claude-bin -p", "--output-format stream-json", "--dangerously-skip-permissions",
-		"--session-id sid-1", "--model opus", "--effort high", "--max-budget-usd 3.00"} {
+		"--session-id sid-1", "--model opus", "--effort high", "--max-budget-usd 3"} {
 		if !strings.Contains(argv, want) {
 			t.Errorf("argv %q lacks %q", argv, want)
 		}
 	}
 	if strings.Contains(argv, "secret plan") || inv.Stdin != "secret plan" {
 		t.Fatal("prompt must travel on stdin only")
+	}
+	r.BudgetUSD = ptr(0.004)
+	if inv, _ = c.Command(r); !strings.Contains(strings.Join(inv.Args, " "), "--max-budget-usd 0.004") {
+		t.Fatalf("small budget rounded: %v", inv.Args)
 	}
 	r.Resume = true
 	inv, _ = c.Command(r)
@@ -113,7 +117,8 @@ func TestAgyValidate(t *testing.T) {
 		wantEffort string
 		wantErr    string
 	}{
-		{Request{}, AgyDefaultModel, "", ""},
+		{Request{}, "", "medium", ""},
+		{Request{Effort: "high"}, "", "high", ""},
 		{Request{Model: "gemini-pro-orchestrator"}, "gemini-pro-orchestrator", "medium", ""},
 		{Request{Model: "gemini-pro-orchestrator", Effort: "xhigh"}, "gemini-pro-orchestrator", "xhigh", ""},
 		{Request{Model: "claude-opus-5-5-high"}, "claude-opus-5-5-high", "", ""},
@@ -331,5 +336,51 @@ func TestRegistry(t *testing.T) {
 	}
 	if _, err := reg.Get("../x"); err == nil {
 		t.Fatal("path traversal accepted")
+	}
+}
+
+func TestAgyTrustWorkspacesFollowsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(`{"theme":"dark"}`), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "settings.json")
+	if err := os.Symlink(filepath.Join("real", "settings.json"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := TrustWorkspaces(link, []string{"/w"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink replaced: %v", err)
+	}
+	data, _ := os.ReadFile(target)
+	if !strings.Contains(string(data), `"/w"`) || !strings.Contains(string(data), "dark") {
+		t.Fatalf("target not updated: %s", data)
+	}
+	if st, _ := os.Stat(target); st.Mode().Perm() != 0o640 {
+		t.Fatalf("mode %o", st.Mode().Perm())
+	}
+}
+
+func TestAgyCommandWithoutModel(t *testing.T) {
+	a := NewAgy(Base{}, "")
+	r := Request{PromptFile: promptFile(t, "x")}
+	if err := a.Validate(&r); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := a.Command(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(inv.Args, "--model") {
+		t.Fatalf("--model passed without a model: %v", inv.Args)
+	}
+	if i := slices.Index(inv.Args, "--effort"); i < 0 || inv.Args[i+1] != "medium" {
+		t.Fatalf("default effort not medium: %v", inv.Args)
 	}
 }

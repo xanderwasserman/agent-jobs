@@ -169,7 +169,7 @@ func newHarness(t *testing.T, mutate func(*config.Runner)) *harness {
 		Sender:      webhook.Sender{Attempts: 1, Client: newHTTPClient(5 * time.Second)},
 		Sched:       sched.Scheduler{Dir: store.LocksDir(), Slots: cfg.Slots, Poll: cfg.PollInterval.Duration},
 		WorkerArgs:  func(id string) ([]string, error) { return []string{"worker", id}, nil },
-		OOMKills:    func() int { return -1 },
+		OOMKills:    func(*job.Job) int { return -1 },
 		Now:         time.Now,
 		LauncherFor: func(string) launch.Launcher { return nil },
 	}

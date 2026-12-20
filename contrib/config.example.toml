@@ -9,13 +9,14 @@
 # memory_swap_max = "1G"
 # stall_timeout = "20m"                      # 0 disables the stall alert
 # result_grace = "30s"                       # wait for the CLI to exit after its result line
-# cancel_grace = "10s"
+# cancel_grace = "10s"                      # also sizes the systemd stop timeout
 # poll_interval = "2s"
 # default_engine = "claude"
 # host_label = ""                            # sent as "host" in webhook payloads
 # forge_hook = ""                            # executable used instead of gh for PR lookups
 # pr_lookup_attempts = 4
 # pr_lookup_delay = "3s"
+# code_check_timeout = "2m"                 # bound for the whole code handoff check
 # webhook_attempts = 4
 # webhook_backoff = "2s"
 # webhook_timeout = "15s"
@@ -29,7 +30,7 @@
 
 # [engines.agy]
 # binary = "agy"
-# default_model = "gemini-4-neon-high"
+# default_model = ""                        # empty: the CLI picks its own default model
 # settings_path = "~/.gemini/antigravity-cli/settings.json"
 
 # [engines.codex]

@@ -43,7 +43,7 @@ For step-by-step setup instructions you can hand to an AI assistant, see [SETUP_
 
 ### Requirements
 
-- Runner: Linux (systemd user services recommended), `git`, at least one AI CLI installed and logged in, and `gh` authenticated (or a [forge hook](#forge-hook)) if you run code jobs.
+- Runner: Linux (systemd user services recommended), `git`, at least one AI CLI installed and logged in, and `gh` authenticated (or a [forge hook](#forge-hook)) if you run code jobs. The runner account's login shell must be POSIX compatible (`sh`, `bash`, `dash`, `zsh` and similar; not `fish`), because the client sends commands that the remote shell interprets.
 - Client: `ssh` and `scp`, plus key-based SSH access to the runner.
 - Building from source: Go 1.24 or newer. Otherwise `curl` to download a release binary.
 
@@ -55,7 +55,7 @@ On the runner machine, from a checkout of this repository:
 ./install.sh --runner
 ```
 
-This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`.
+This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`. The installer writes the unit files itself, so `install.sh --runner --download` works without a source checkout. If `AGENT_JOBS_CONFIG_DIR`, `AGENT_JOBS_STATE_DIR`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set during installation, the units set the same variables, so timers use the same directories as the runner.
 
 Add `--with-reaper` to also enable the hourly stale dev-server reaper. If lingering is off, the installer tells you; enable it so jobs survive logout and timers run after boot:
 
@@ -89,7 +89,7 @@ Use `./install.sh --both` to set up a single machine as runner and client.
 | `--download` | Download a release binary instead of building |
 | `--version TAG` | Release tag to download (default `latest`) |
 | `--with-reaper` | Also enable the hourly stale dev-server reaper (runner) |
-| `--host HOST` | Runner SSH host to write into the client config (client) |
+| `--host HOST` | Runner SSH host to write into the client config (client); must not start with `-` |
 | `--no-doctor` | Skip the doctor preflight at the end |
 | `-h`, `--help` | Show help |
 
@@ -166,6 +166,8 @@ The state directory defaults to `~/.local/state/agent-jobs` (see [Configuration]
   locks/
     slot-0.lock ... slot-(slots-1).lock   run slots
     workdir-<hash>.lock                   one lock per workdir
+  requests/
+    <request id>                          job id created for a --request-id
 ```
 
 Job ids look like `20260102-150405-a1b2c3` (UTC timestamp plus random suffix), so they sort by creation time.
@@ -174,7 +176,7 @@ Job ids look like `20260102-150405-a1b2c3` (UTC timestamp plus random suffix), s
 
 With `launcher = "auto"` (the default), the runner uses systemd when `systemd-run` exists and `systemctl --user` works, and falls back to direct launching otherwise.
 
-- **systemd**: each attempt runs in a transient user unit named `agent-jobs-job-<id>-a<attempt>.service`, with `MemoryHigh`, `MemoryMax` and `MemorySwapMax` set from the configuration, `KillMode=mixed`, `TimeoutStopSec=30`, and stdout/stderr appended to `runner.log`. Environment variables are passed with `--setenv=NAME` (name only, the value is inherited, never written on a command line). See `systemctl --user status 'agent-jobs-job-*'`.
+- **systemd**: each attempt runs in a transient user unit named `agent-jobs-job-<id>-a<attempt>.service`, with `MemoryHigh`, `MemoryMax` and `MemorySwapMax` set from the configuration, `KillMode=mixed`, `OOMPolicy=continue` (an OOM kill of one process does not stop the unit, so the worker records the outcome), `TimeoutStopSec` large enough for the worker to stop the engine, finish a code check and deliver its webhook (3 x `cancel_grace` + 15s + `code_check_timeout` + the webhook retry budget; about 4 minutes with defaults), and stdout/stderr appended to `runner.log`. Environment variables are passed with `--setenv=NAME` (name only, the value is inherited, never written on a command line). See `systemctl --user status 'agent-jobs-job-*'`.
 - **direct**: the worker is started as a detached process in its own session. It inherits the full environment and has **no memory caps**.
 
 The engine process runs in its own process group with `oom_score_adj` set to 500, so under memory pressure the kernel prefers it over the rest of the system.
@@ -225,10 +227,11 @@ agent-jobs start --prompt-file FILE --workdir DIR [flags]
 | `--caller NAME` | none | Optional caller name, used for filtering and echoed in the webhook |
 | `--caller-id ID` | none | Optional caller-specific id (for example a conversation or thread id), echoed in the webhook |
 | `--webhook-url URL` | none | http(s) URL notified when the job finishes or stalls |
-| `--webhook-key-stdin` | false | Read the webhook key from stdin (single line). Requires `--webhook-url`. |
+| `--webhook-key-stdin` | false | Read the webhook key from stdin (a single line without control characters). Requires `--webhook-url`. |
 | `--webhook-auth-header NAME` | `Authorization` | Header carrying the key |
 | `--webhook-auth-scheme S` | `Bearer` | Scheme prefix for the key; an empty value sends the raw key |
 | `--json` | false | Print the full job record instead of just the id |
+| `--request-id ID` | none | Idempotency key (letters, digits, `-`, `_`; at most 64). A repeated `start` with the same key prints the job created by the first one instead of creating another. `agent-jobs client` sets a fresh key on every `start`, so retried SSH calls cannot submit a job twice. |
 
 `--branch`, `--repo`, `--allow-dirty` and `--no-pr-check` require `--kind code`. `--caller`, `--caller-id`, `--branch` and `--repo` are limited to 200 characters without control characters.
 
@@ -277,6 +280,7 @@ Continue a finished job's engine session as a new attempt. The job must not be a
 | `--prompt-file FILE` | default continuation prompt | Follow-up prompt |
 | `--model ID` | previous model | Switch model for this attempt (the previous effort is dropped unless `--effort` is also given) |
 | `--effort LEVEL` | previous effort | Switch effort for this attempt |
+| `--request-id ID` | none | Idempotency key. A repeated `resume` with the same key prints the current attempt instead of starting another. `agent-jobs client` sets one automatically. |
 
 Without `--prompt-file`, the attempt receives:
 
@@ -292,11 +296,11 @@ Webhook settings and the stored key carry over to resumed attempts.
 
 #### `cancel ID`
 
-Stop an active job and mark it `cancelled`. The worker receives SIGTERM and stops the engine (SIGINT, then SIGTERM, then SIGKILL, waiting `cancel_grace` between steps). If the worker is gone or does not finish within `cancel_grace` plus 20 seconds, the unit is stopped and the engine process group is killed. Prints `<id> <status>`.
+Stop an active job and mark it `cancelled`. The worker receives SIGTERM and stops the engine (SIGINT, then SIGTERM, then SIGKILL, waiting `cancel_grace` between steps). If the worker is gone or does not finish within the unit's stop timeout (see [Launchers](#launchers)) plus 5 seconds, the unit is stopped and the engine process group is killed. A job is finished, recorded in `attempts` and notified with `job.finished` exactly once, whichever side finishes it. If the engine reported success before it was stopped, the job keeps `succeeded`. Cancelling a job that is already `cancelled` succeeds without changing it, so a repeated request is safe; cancelling a job in any other finished state fails. Prints `<id> <status>`.
 
 #### `sweep`
 
-Mark active jobs whose worker and engine are both gone as `interrupted`. Jobs younger than one minute are skipped. Run by `agent-jobs-sweep.timer` every 5 minutes and shortly after boot.
+Mark active jobs whose worker and engine are both gone as `interrupted`. A job is skipped for one minute after its current attempt was queued (`queued_at`, set by `start` and `resume`), so a just started or resumed worker has time to launch. Run by `agent-jobs-sweep.timer` every 5 minutes and shortly after boot.
 
 | Flag | Meaning |
 | --- | --- |
@@ -375,7 +379,9 @@ Forwarding details:
 - Commands run as `ssh -o BatchMode=yes -o ConnectTimeout=15 [-o <ssh_options>...] HOST -- <remote_bin> <args>`, with every argument shell-quoted. The remote exit code is returned unchanged.
 - **Prompt upload**: when `--prompt-file` names a local file (for `start` or `resume`), the client creates a private temporary directory on the runner (`umask 077 && mktemp -d`), copies the file with `scp`, rewrites the flag to the remote path, and removes the directory afterwards. The runner copies the prompt into the job directory, so the upload is not needed after `start` returns.
 - **Webhook key**: `--webhook-key-env VAR` reads the key from the client's environment variable `VAR` and pipes it to the runner on SSH stdin, replacing the flag with `--webhook-key-stdin`. It requires `--webhook-url`, and fails if `VAR` is unset or empty. Passing `--webhook-key-stdin` to the client is rejected.
-- **Retries**: SSH connection failures (ssh exit status 255) are retried up to `retries` times with `retry_delay` between attempts; remote command failures are not retried. `scp` uploads are retried the same way.
+- **Retries**: SSH connection failures (ssh exit status 255) are retried up to `retries` times with `retry_delay` between attempts; remote command failures are not retried. A connection can drop after the remote command already ran, so the client adds a fresh `--request-id` to every `start` and `resume`, which makes a retry return the existing job instead of creating another; `cancel` is idempotent. `scp` uploads are retried the same way.
+- **Environment**: `ssh` and `scp` run without the variable named by `--webhook-key-env`, so a `SendEnv` rule cannot forward the key.
+- **Host and paths**: a runner host starting with `-` is rejected, and the local prompt path is made absolute before `scp`, so a `:` in a file name is never read as a host.
 
 ## Configuration
 
@@ -404,13 +410,14 @@ Every key is optional. See [contrib/config.example.toml](contrib/config.example.
 | `memory_swap_max` | `"1G"` | systemd `MemorySwapMax` per job (empty to omit) |
 | `stall_timeout` | `"20m"` | Send `job.stalled` after this long without engine output; `"0"` disables |
 | `result_grace` | `"30s"` | How long to wait for the CLI to exit after its result line before stopping it |
-| `cancel_grace` | `"10s"` | Wait between stop signals when cancelling |
+| `cancel_grace` | `"10s"` | Wait between stop signals when cancelling; also sizes the systemd stop timeout |
 | `poll_interval` | `"2s"` | Lock polling and supervision interval |
 | `default_engine` | `"claude"` | Engine used when `--engine` is omitted |
 | `host_label` | `""` | Sent as `host` in webhook payloads (`null` when empty) |
 | `forge_hook` | `""` | Executable used instead of `gh` for PR lookups |
 | `pr_lookup_attempts` | `4` | PR lookup attempts (at least 1) |
 | `pr_lookup_delay` | `"3s"` | Delay between PR lookup attempts |
+| `code_check_timeout` | `"2m"` | Upper bound for the whole code handoff check, including `git`, `gh` and forge hook calls (must be positive) |
 | `webhook_attempts` | `4` | Delivery attempts (at least 1) |
 | `webhook_backoff` | `"2s"` | First retry delay, doubled after each attempt |
 | `webhook_timeout` | `"15s"` | HTTP timeout per delivery attempt |
@@ -476,7 +483,7 @@ When a job reaches a terminal status the runner POSTs a `job.finished` event to 
 
 - Method `POST`, `Content-Type: application/json`, `User-Agent: agent-jobs`.
 - Auth: if a key was given, the header `--webhook-auth-header` (default `Authorization`) is set to `<scheme> <key>` (default scheme `Bearer`), or to the raw key when the scheme is empty. Without a key, no auth header is sent. Receivers should compare the header with their secret in constant time.
-- Retries: transport errors, 5xx, 408 and 429 responses are retried, up to `webhook_attempts` (default 4) attempts with exponential backoff starting at `webhook_backoff` (2s, 4s, 8s). Other non-2xx responses (for example 401 or 404) fail immediately. Each attempt times out after `webhook_timeout`.
+- Retries: only HTTP 200 counts as delivered. Transport errors and every other status (including other 2xx codes, 401 and 404) are retried, up to `webhook_attempts` (default 4) attempts with exponential backoff starting at `webhook_backoff` (2s, 4s, 8s). Each attempt times out after `webhook_timeout`.
 - Each delivery outcome is appended to `notifications` in `job.json`: `event`, `at`, `delivered`, `skipped`, `attempts`, `status_code`, `error`. Errors never contain the key.
 
 ### Payload
@@ -589,10 +596,10 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions -
 
 ```
 agy --print= --input-format stream-json --output-format stream-json --dangerously-skip-permissions
-    --model MODEL [--effort E] [--conversation ID] [extra_args]
+    [--model MODEL] [--effort E] [--conversation ID] [extra_args]
 ```
 
-- Default model `gemini-4-neon-high` (or `default_model`).
+- Default model: `default_model` if configured, otherwise `--model` is omitted and the CLI uses its own default.
 - Effort: `low`, `medium`, `high`, `xhigh` or `max`. If the model id ends in an effort suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`), the suffix selects the effort and `--effort` is not passed; a conflicting `--effort` is rejected. Otherwise effort defaults to `medium`.
 - `--budget-usd` is rejected (the CLI reports tokens, not cost).
 - The prompt is sent on stdin as a stream-json user event.
@@ -694,6 +701,8 @@ Steps, in order, with the reason reported when a step fails:
 | The PR is open or merged (drafts accepted) | `PR #<n> is CLOSED, not open` or `PR #<n> has unexpected state "<state>"` |
 | PR head equals the pushed tip | `PR head mismatch: PR #<n> head <sha>, pushed tip <sha>` |
 
+The whole check is bounded by `code_check_timeout` (default 2 minutes). Each `git`, `gh` or forge hook call runs in its own process group, which is killed when the time is up; the job then fails with exit code 3 and the reason `code check timed out after <timeout> (<last reason>)`.
+
 On success the reason is `ok`. PR lookups that fail or do not yet match are retried `pr_lookup_attempts` times, `pr_lookup_delay` apart, to allow for forge propagation delay. When several PRs share the branch, an open one is preferred, then a merged one, then the highest-numbered.
 
 The PR lookup uses `gh pr list --head <branch> --state all` in the checkout, with `--repo` set to `--repo` or the `OWNER/NAME` parsed from a GitHub remote URL.
@@ -725,13 +734,13 @@ and prints either `{"found": false}` or:
 ## Resource guards
 
 - **Slots**: at most `slots` (default 2) engines run at once. Extra jobs stay `queued` until a slot frees. Slots are OS file locks under `locks/`, released automatically if a worker dies.
-- **One job per workdir**: a worker takes a lock on its workdir before taking a slot, so two jobs never edit the same checkout at once; the second waits in `queued`.
+- **One job per workdir**: a worker takes a lock on its workdir before taking a slot, so two jobs never edit the same checkout at once; the second waits in `queued`. Symlinks are resolved first, so two paths to the same checkout share one lock.
 - **Memory caps**: with the systemd launcher each attempt runs in its own transient unit with `MemoryHigh` (3584M), `MemoryMax` (4608M) and `MemorySwapMax` (1G) by default. The direct launcher applies no caps.
-- **OOM detection**: the worker compares the cgroup `oom_kill` counter before and after the run; a rise, or an engine killed by SIGKILL (exit 137) that the runner did not kill itself, marks the job `oom` with the evidence in `note`.
+- **OOM detection**: with the systemd launcher the worker compares the `oom_kill` counter of its job unit's cgroup before and after the run. The outcome is classified in a fixed order: an engine that reported success is `succeeded` (it survived the OOM kill of a child, such as a test runner); otherwise an explicit cancel is `cancelled`; otherwise a counter rise is `oom`, even if the worker was stopped at the same time; otherwise a stopped worker is `interrupted`. An engine killed by SIGKILL (exit 137) that the runner did not kill itself is also marked `oom`. The evidence is in `note`. The direct launcher shares its cgroup with unrelated processes, so only the exit 137 evidence is used there.
 - **Stall alert**: if the event log does not grow for `stall_timeout` (20m) a `job.stalled` webhook is sent once per attempt. The job is not stopped.
 - **Result grace**: an engine that keeps running `result_grace` (30s) after reporting its result is stopped and the job keeps its result.
 - **Sweep timer**: `agent-jobs-sweep.timer` runs `agent-jobs sweep` 1 minute after the user manager starts, 2 minutes after boot and every 5 minutes, marking orphaned jobs `interrupted` (with a resume hint in `note`) and sending their `job.finished` webhook.
-- <a id="optional-reaper"></a>**Optional reaper**: `install.sh --with-reaper` enables `agent-jobs-reap.timer` (15 minutes after boot, then hourly), which runs `agent-jobs reap`. It sends SIGTERM, then SIGKILL after `reaper.grace`, to processes of the current user that match a `reaper.patterns` entry and are older than `reaper.max_age`. It skips shells, multiplexers and the AI CLIs themselves, and any process that belongs to an active job (by `AGENT_JOBS_JOB_ID` in its environment or its job unit cgroup). Use `agent-jobs reap --dry-run` to preview.
+- <a id="optional-reaper"></a>**Optional reaper**: `install.sh --with-reaper` enables `agent-jobs-reap.timer` (15 minutes after boot, then hourly), which runs `agent-jobs reap`. It only considers leftovers of jobs: processes of the current user that carry `AGENT_JOBS_JOB_ID` in their environment (inherited from a job's engine) for a job that is no longer active, have no controlling terminal, match a `reaper.patterns` entry and are older than `reaper.max_age`. A dev server a person started, in a terminal or not, carries no job marker and is never touched. It skips shells, multiplexers and the AI CLIs themselves, and any process in an active job's unit cgroup. It sends SIGTERM, then SIGKILL after `reaper.grace`, and checks the process start time before each signal so a reused pid is never hit. Use `agent-jobs reap --dry-run` to preview.
 
 ## Security notes
 

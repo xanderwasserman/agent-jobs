@@ -3,6 +3,7 @@ package proc
 import (
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 )
 
@@ -38,4 +39,19 @@ func TestList(t *testing.T) {
 		}
 	}
 	t.Fatal("current process not listed")
+}
+
+func TestControllingTTY(t *testing.T) {
+	cmd := exec.Command("sleep", "5")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	if n := controllingTTY(cmd.Process.Pid); n != 0 {
+		t.Fatalf("new session has tty %d", n)
+	}
+	if n := controllingTTY(-5); n != -1 {
+		t.Fatalf("missing process tty %d", n)
+	}
 }

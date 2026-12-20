@@ -40,7 +40,7 @@ func TestNormalizeKey(t *testing.T) {
 	if k, err := NormalizeKey([]byte("s3cret\n")); err != nil || string(k) != "s3cret" {
 		t.Fatalf("got %q %v", k, err)
 	}
-	for _, bad := range []string{"", "\n", "  \n", "a\nb\n"} {
+	for _, bad := range []string{"", "\n", "  \n", "a\nb\n", "a\tb", "a\x00b", "a\x1bb", "a\x7fb"} {
 		if _, err := NormalizeKey([]byte(bad)); err == nil {
 			t.Errorf("NormalizeKey(%q) accepted", bad)
 		}
@@ -116,12 +116,20 @@ func TestSendRetriesAndRecordsFailure(t *testing.T) {
 	}
 }
 
-func TestSendDoesNotRetryClientErrors(t *testing.T) {
-	rec := &recorder{codes: []int{401, 200}}
+func TestSendRetriesUnlessOK(t *testing.T) {
+	rec := &recorder{codes: []int{204, 401, 200}}
 	srv := httptest.NewServer(http.HandlerFunc(rec.handler))
 	defer srv.Close()
 	n := Sender{Attempts: 4}.Send(context.Background(), job.Webhook{URL: srv.URL}, []byte("k"), BuildPayload(EventFinished, &job.Job{ID: "j"}, ""))
-	if n.Delivered || n.Attempts != 1 || n.Error != "HTTP 401" {
+	if !n.Delivered || n.Attempts != 3 || n.StatusCode != 200 {
+		t.Fatalf("got %+v", n)
+	}
+
+	rec2 := &recorder{codes: []int{404, 404}}
+	srv2 := httptest.NewServer(http.HandlerFunc(rec2.handler))
+	defer srv2.Close()
+	n = Sender{Attempts: 2}.Send(context.Background(), job.Webhook{URL: srv2.URL}, []byte("k"), BuildPayload(EventFinished, &job.Job{ID: "j"}, ""))
+	if n.Delivered || n.Attempts != 2 || n.Error != "HTTP 404" {
 		t.Fatalf("got %+v", n)
 	}
 }

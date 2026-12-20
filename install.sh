@@ -42,11 +42,20 @@ die() {
 	exit 1
 }
 
+# add_role combines role flags: repeating one keeps it, mixing them means both.
+add_role() {
+	case "$ROLE:$1" in
+	:*) ROLE="$1" ;;
+	"$1:$1") ;;
+	*) ROLE="both" ;;
+	esac
+}
+
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--runner) ROLE="${ROLE:+both}"; ROLE="${ROLE:-runner}" ;;
-	--client) ROLE="${ROLE:+both}"; ROLE="${ROLE:-client}" ;;
-	--both) ROLE="both" ;;
+	--runner) add_role runner ;;
+	--client) add_role client ;;
+	--both) add_role both ;;
 	--bin-dir)
 		[ $# -ge 2 ] || die "--bin-dir needs a value"
 		BIN_DIR="$2"
@@ -80,9 +89,33 @@ done
 	exit 2
 }
 
+newline='
+'
+for dir in "$BIN_DIR" "$CONFIG_DIR" "${AGENT_JOBS_STATE_DIR:-}" "${XDG_STATE_HOME:-}"; do
+	case "$dir" in
+	*"$newline"*) die "directory names must not contain newlines" ;;
+	esac
+done
+if [ -n "$HOST" ]; then
+	case "$HOST" in
+	-*) die "--host must not start with '-'" ;;
+	esac
+	if [ "$(printf '%s' "$HOST" | tr -d '[:cntrl:]')" != "$HOST" ]; then
+		die "--host must not contain control characters"
+	fi
+fi
+
+if [ "$ROLE" != "client" ]; then
+	case "$BIN_DIR" in
+	*\"* | *\\*) die "the systemd units cannot run a binary whose path holds quotes or backslashes; choose another --bin-dir" ;;
+	esac
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-jobs-install.XXXXXXXX")"
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 build_from_source() {
 	command -v go >/dev/null 2>&1 || die "Go is not installed; use --download"
@@ -142,18 +175,79 @@ install_binary() {
 	esac
 }
 
-# exec_path renders the binary path for a unit file, using %h for the home directory.
-exec_path() {
+# sd_escape escapes a value for a double-quoted systemd unit setting.
+sd_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
+}
+
+# exec_start renders the quoted binary path for ExecStart, using %h for the
+# home directory.
+exec_start() {
 	case "$BIN_DIR" in
-	"$HOME"/*) printf '%%h/%s/agent-jobs' "${BIN_DIR#"$HOME"/}" ;;
-	*) printf '%s/agent-jobs' "$BIN_DIR" ;;
+	"$HOME"/*) printf '"%%h/%s/agent-jobs"' "$(sd_escape "${BIN_DIR#"$HOME"/}")" ;;
+	*) printf '"%s/agent-jobs"' "$(sd_escape "$BIN_DIR")" ;;
+	esac
+}
+
+# unit_environment prints Environment= lines for the directory variables set
+# during installation, so timers use the same configuration and state
+# directories as the runner.
+unit_environment() {
+	for name in AGENT_JOBS_CONFIG_DIR AGENT_JOBS_STATE_DIR XDG_CONFIG_HOME XDG_STATE_HOME; do
+		eval "value=\${$name:-}"
+		if [ -n "$value" ]; then
+			printf 'Environment="%s=%s"\n' "$name" "$(sd_escape "$value")"
+		fi
+	done
+}
+
+# render_unit prints the systemd user unit named $1.
+render_unit() {
+	case "$1" in
+	agent-jobs-sweep.service)
+		printf '[Unit]\nDescription=agent-jobs: mark orphaned jobs interrupted\n\n[Service]\nType=oneshot\n'
+		unit_environment
+		printf 'ExecStart=%s sweep\n' "$(exec_start)"
+		;;
+	agent-jobs-sweep.timer)
+		cat <<'UNIT'
+[Unit]
+Description=agent-jobs: sweep orphaned jobs every 5 minutes and after boot
+
+[Timer]
+OnBootSec=2min
+OnStartupSec=1min
+OnUnitActiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+UNIT
+		;;
+	agent-jobs-reap.service)
+		printf '[Unit]\nDescription=agent-jobs: stop stale dev servers and watchers\n\n[Service]\nType=oneshot\n'
+		unit_environment
+		printf 'ExecStart=%s reap\n' "$(exec_start)"
+		;;
+	agent-jobs-reap.timer)
+		cat <<'UNIT'
+[Unit]
+Description=agent-jobs: reap stale dev servers hourly
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target
+UNIT
+		;;
+	*) die "unknown unit $1" ;;
 	esac
 }
 
 install_unit() {
-	src="$SCRIPT_DIR/contrib/systemd/$1"
-	[ -f "$src" ] || die "missing unit template $src"
-	sed "s|%h/.local/bin/agent-jobs|$(exec_path)|" "$src" >"$TMP_DIR/$1"
+	render_unit "$1" >"$TMP_DIR/$1"
 	install -m 0644 "$TMP_DIR/$1" "$UNIT_DIR/$1"
 }
 
@@ -199,7 +293,7 @@ setup_client() {
 		log "Keeping existing $client_cfg"
 	elif [ -n "$HOST" ]; then
 		umask 077
-		printf 'host = "%s"\n' "$HOST" >"$client_cfg"
+		printf 'host = "%s"\n' "$(printf '%s' "$HOST" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')" >"$client_cfg"
 		log "Wrote $client_cfg"
 	else
 		log "No runner host given. Create $client_cfg with: host = \"<ssh host>\""

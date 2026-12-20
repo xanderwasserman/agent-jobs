@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -24,6 +26,7 @@ type Spec struct {
 	Args          []string
 	ForwardEnv    []string
 	LogPath       string
+	StopTimeout   time.Duration
 	MemoryHigh    string
 	MemoryMax     string
 	MemorySwapMax string
@@ -98,13 +101,17 @@ func (Systemd) Name() string { return "systemd" }
 
 // Args returns the systemd-run argument list. Environment variables are
 // forwarded by name only, so their values never appear on a command line.
+// OOMPolicy=continue keeps the unit running when the kernel OOM killer
+// removes one process, so the worker can classify the outcome itself.
 func (Systemd) Args(s Spec) []string {
+	stop := max(s.StopTimeout, time.Second)
 	args := []string{"--user", "--quiet", "--collect", "--unit=" + s.Unit,
 		"--description=" + s.Description,
 		"--property=StandardOutput=append:" + s.LogPath,
 		"--property=StandardError=append:" + s.LogPath,
 		"--property=KillMode=mixed",
-		"--property=TimeoutStopSec=30",
+		"--property=OOMPolicy=continue",
+		fmt.Sprintf("--property=TimeoutStopSec=%ds", int64(math.Ceil(stop.Seconds()))),
 	}
 	for _, kv := range [][2]string{{"MemoryHigh", s.MemoryHigh}, {"MemoryMax", s.MemoryMax}, {"MemorySwapMax", s.MemorySwapMax}} {
 		if kv[1] != "" {
@@ -205,10 +212,22 @@ func firstLine(s string, err error) string {
 	return s
 }
 
-// OOMKills reads the oom_kill counter of the cgroup of the current process,
-// returning -1 when it cannot be read.
-func OOMKills() int {
+// JobOOMKills returns the oom_kill counter for a job's worker, or -1 when it
+// is unknown. Only a worker running in the job's own systemd unit has a
+// cgroup that belongs to the job alone; a directly launched worker shares its
+// cgroup with unrelated processes, so its counter is not used.
+func JobOOMKills(j *job.Job) int {
+	if j.Launcher != (Systemd{}).Name() || j.Unit == "" {
+		return -1
+	}
 	cg := proc.SelfCgroup()
+	if path.Base(cg) != j.Unit {
+		return -1
+	}
+	return cgroupOOMKills(cg)
+}
+
+func cgroupOOMKills(cg string) int {
 	if cg == "" {
 		return -1
 	}

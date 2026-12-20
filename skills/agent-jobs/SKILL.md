@@ -36,7 +36,7 @@ agent-jobs client start \
 | Engine | Model | Effort | Budget |
 | --- | --- | --- | --- |
 | `claude` | **required**: `opus`, `sonnet`, `haiku` or a full id | `low` `medium` `high` `xhigh` `max` | `--budget-usd N` |
-| `agy` | optional, default `gemini-4-neon-high` | same values, default `medium`; a model id ending in `-low`/`-high`/etc. sets it | not supported |
+| `agy` | optional, default: the CLI's own default model | same values, default `medium`; a model id ending in `-low`/`-high`/etc. sets it | not supported |
 | `codex` | optional (Codex default) | `minimal` `low` `medium` `high` `xhigh` | not supported |
 | `gemini` | optional (`auto`, `pro`, `flash`, ...) | not supported | not supported |
 

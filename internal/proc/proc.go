@@ -67,6 +67,21 @@ type Info struct {
 	Start   uint64
 	Cgroup  string
 	Environ []string
+	// TTY is the controlling terminal device number, 0 when there is none.
+	TTY int
+}
+
+// controllingTTY returns the tty_nr field of /proc/pid/stat, or -1 if unknown.
+func controllingTTY(pid int) int {
+	fields, err := statFields(pid)
+	if err != nil || len(fields) < 5 {
+		return -1
+	}
+	n, err := strconv.Atoi(fields[4])
+	if err != nil {
+		return -1
+	}
+	return n
 }
 
 const clockTicks = 100
@@ -102,6 +117,7 @@ func List(uid int) ([]Info, error) {
 			Argv:  splitNul(cmd),
 			Start: start,
 			Age:   uptime - time.Duration(start)*time.Second/clockTicks,
+			TTY:   controllingTTY(pid),
 		}
 		if cg, err := os.ReadFile(Root + "/" + e.Name() + "/cgroup"); err == nil {
 			info.Cgroup = string(cg)

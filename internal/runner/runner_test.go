@@ -148,8 +148,14 @@ func TestResumeRefusesActiveJob(t *testing.T) {
 	if j.Status != job.Cancelled || j.Note != "cancelled by request" {
 		t.Fatalf("after cancel %+v", j)
 	}
-	if _, err := h.svc.Cancel(context.Background(), j.ID); err == nil {
-		t.Fatal("cancel of finished job accepted")
+	again, err := h.svc.Cancel(context.Background(), j.ID)
+	if err != nil || again.Status != job.Cancelled || len(again.Attempts) != 1 || len(again.Notifications) != 1 {
+		t.Fatalf("repeated cancel: %v %+v", err, again)
+	}
+	t.Setenv("STUB_MODE", "success")
+	done := h.wait(h.start(StartOptions{}).ID)
+	if _, err := h.svc.Cancel(context.Background(), done.ID); err == nil || !strings.Contains(err.Error(), "not active") {
+		t.Fatalf("cancel of succeeded job: %v", err)
 	}
 }
 
@@ -224,7 +230,7 @@ func TestFailureClassification(t *testing.T) {
 			h := newHarness(t, nil)
 			if tc.oom {
 				calls := 0
-				h.svc.OOMKills = func() int {
+				h.svc.OOMKills = func(*job.Job) int {
 					calls++
 					if calls > 1 {
 						return 1
@@ -408,7 +414,7 @@ func TestAgyResumeWithoutConversationID(t *testing.T) {
 	h.svc.Cfg.Engines["agy"] = config.Engine{Binary: agy, SettingsPath: filepath.Join(h.tmp, "agy-settings.json")}
 	h.svc.Engines = newRegistry(h.svc.Cfg)
 	j := h.wait(h.start(StartOptions{Engine: "agy"}).ID)
-	if j.Status != job.Failed || j.SessionID != "" || j.Effort != "" && j.Model == "" {
+	if j.Status != job.Failed || j.SessionID != "" || j.Model != "" || j.Effort != "medium" {
 		t.Fatalf("job %+v", j)
 	}
 	_, err := h.svc.Resume(context.Background(), j.ID, ResumeOptions{})

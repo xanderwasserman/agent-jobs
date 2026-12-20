@@ -26,8 +26,12 @@ import (
 // MaxPromptBytes bounds the size of a prompt file.
 const MaxPromptBytes = 8 << 20
 
-// SweepGrace is how old an active job must be before sweep may judge it.
+// SweepGrace is how long after its current attempt was queued an active job
+// is left alone by sweep, so a just started or resumed worker has time to launch.
 var SweepGrace = time.Minute
+
+// ErrNotActive reports that a job was already finished.
+var ErrNotActive = errors.New("job is not active")
 
 // Service wires the runner components together.
 type Service struct {
@@ -44,21 +48,32 @@ type Service struct {
 	LauncherFor func(name string) launch.Launcher
 	// WorkerArgs returns the argv that runs the worker for a job.
 	WorkerArgs func(id string) ([]string, error)
-	// OOMKills returns the cgroup oom_kill counter, or -1 if unknown.
-	OOMKills func() int
+	// OOMKills returns the oom_kill counter of the cgroup dedicated to the
+	// job's worker, or -1 if unknown.
+	OOMKills func(j *job.Job) int
 	// StopWorker asks a live worker to stop gracefully and reports whether
 	// one was found.
 	StopWorker func(j *job.Job) bool
 	Now        func() time.Time
 }
 
-// New builds a service from configuration with production collaborators.
+// New builds a service from configuration with production collaborators,
+// including the launcher for new attempts.
 func New(ctx context.Context, cfg config.Runner) (*Service, error) {
-	store, err := job.NewStore(cfg.StateDir)
+	s, err := NewWithoutLauncher(cfg)
 	if err != nil {
 		return nil, err
 	}
-	l, err := launch.Select(ctx, cfg.Launcher)
+	if s.Launcher, err = launch.Select(ctx, cfg.Launcher); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewWithoutLauncher builds a service for commands that never launch a
+// worker (run-job, cancel, sweep). Its Start and Resume must not be used.
+func NewWithoutLauncher(cfg config.Runner) (*Service, error) {
+	store, err := job.NewStore(cfg.StateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -66,12 +81,11 @@ func New(ctx context.Context, cfg config.Runner) (*Service, error) {
 		Cfg:         cfg,
 		Store:       store,
 		Engines:     engine.NewRegistry(cfg),
-		Checker:     codecheck.New(cfg.ForgeHook, cfg.PRLookupAttempts, cfg.PRLookupDelay.Duration),
+		Checker:     codecheck.New(cfg.ForgeHook, cfg.PRLookupAttempts, cfg.PRLookupDelay.Duration, cfg.CodeCheckTimeout.Duration),
 		Sender:      webhook.Sender{Attempts: cfg.WebhookAttempts, Backoff: cfg.WebhookBackoff.Duration},
 		Sched:       sched.Scheduler{Dir: store.LocksDir(), Slots: cfg.Slots, Poll: cfg.PollInterval.Duration},
-		Launcher:    l,
 		LauncherFor: launch.ForLauncher,
-		OOMKills:    launch.OOMKills,
+		OOMKills:    launch.JobOOMKills,
 		StopWorker:  signalWorker,
 		Now:         time.Now,
 	}
@@ -104,6 +118,9 @@ type StartOptions struct {
 	WebhookHeader string
 	WebhookScheme string
 	WebhookKey    []byte
+	// RequestID is an optional idempotency key: a repeated start with the
+	// same key returns the job created by the first one.
+	RequestID string
 }
 
 func validateLabel(name, v string) error {
@@ -188,6 +205,21 @@ func buildWebhook(o StartOptions) (*job.Webhook, error) {
 
 // Start validates options, records a queued job and launches its worker.
 func (s *Service) Start(ctx context.Context, o StartOptions) (*job.Job, error) {
+	if o.RequestID == "" {
+		return s.start(ctx, o)
+	}
+	lock, existing, err := s.Store.LockRequest(o.RequestID)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Unlock()
+	if existing != "" {
+		return s.Store.Load(existing)
+	}
+	return s.start(ctx, o)
+}
+
+func (s *Service) start(ctx context.Context, o StartOptions) (*job.Job, error) {
 	if o.Kind == "" {
 		o.Kind = job.KindWriting
 	}
@@ -233,7 +265,8 @@ func (s *Service) Start(ctx context.Context, o StartOptions) (*job.Job, error) {
 	j := &job.Job{
 		ID: job.NewID(now), Status: job.Queued, Kind: o.Kind, Engine: adapter.Name(),
 		Model: req.Model, Effort: req.Effort, Budget: o.Budget, Workdir: workdir,
-		Caller: o.Caller, CallerID: o.CallerID, Attempt: 1, CreatedAt: now, Webhook: hook,
+		Caller: o.Caller, CallerID: o.CallerID, Attempt: 1, CreatedAt: now, QueuedAt: now, Webhook: hook,
+		RequestID:     o.RequestID,
 		Notifications: []job.Notification{}, Attempts: []job.AttemptRecord{},
 	}
 	if o.Kind == job.KindCode {
@@ -247,6 +280,11 @@ func (s *Service) Start(ctx context.Context, o StartOptions) (*job.Job, error) {
 	j.LogPath = s.Store.Path(j.ID, fmt.Sprintf("attempt-%d.events.jsonl", j.Attempt))
 	if err := s.Store.Create(j); err != nil {
 		return nil, err
+	}
+	if o.RequestID != "" {
+		if err := s.Store.RecordRequest(o.RequestID, j.ID); err != nil {
+			return nil, err
+		}
 	}
 	if err := fileutil.WriteAtomic(j.PromptPath, prompt, 0o600); err != nil {
 		return nil, err
@@ -283,7 +321,7 @@ func (s *Service) launch(ctx context.Context, j *job.Job) (*job.Job, error) {
 		adapter.AuthEnv()...), s.Cfg.ForwardEnv...)
 	spec := launch.Spec{
 		Unit: unit, Description: "agent-jobs job " + j.ID, Args: args, ForwardEnv: forward,
-		LogPath: s.Store.Path(j.ID, job.FileWorkerLog), MemoryHigh: s.Cfg.MemoryHigh,
+		LogPath: s.Store.Path(j.ID, job.FileWorkerLog), StopTimeout: s.Cfg.WorkerStopTimeout(), MemoryHigh: s.Cfg.MemoryHigh,
 		MemoryMax: s.Cfg.MemoryMax, MemorySwapMax: s.Cfg.MemorySwapMax,
 	}
 	if err := s.Launcher.Launch(ctx, spec); err != nil {
@@ -302,7 +340,12 @@ type ResumeOptions struct {
 	PromptFile string
 	Model      string
 	Effort     string
+	// RequestID is an optional idempotency key: a repeated resume with the
+	// same key returns the job without starting another attempt.
+	RequestID string
 }
+
+var errDuplicateRequest = errors.New("duplicate request")
 
 // DefaultResumePrompt returns the continuation prompt used without --prompt-file.
 func DefaultResumePrompt(j *job.Job) string {
@@ -330,6 +373,9 @@ func (s *Service) Resume(ctx context.Context, id string, o ResumeOptions) (*job.
 	if err != nil {
 		return nil, err
 	}
+	if o.RequestID != "" && !job.ValidID(o.RequestID) {
+		return nil, fmt.Errorf("invalid request id %q", o.RequestID)
+	}
 	var prompt []byte
 	if o.PromptFile != "" {
 		if prompt, err = readPromptFile(o.PromptFile); err != nil {
@@ -337,6 +383,9 @@ func (s *Service) Resume(ctx context.Context, id string, o ResumeOptions) (*job.
 		}
 	}
 	j, err := s.Store.Update(id, func(j *job.Job) error {
+		if o.RequestID != "" && j.ResumeRequestID == o.RequestID {
+			return errDuplicateRequest
+		}
 		if j.Status.Active() {
 			return fmt.Errorf("job %s is still %s; wait for it to finish or cancel it first", j.ID, j.Status)
 		}
@@ -362,6 +411,8 @@ func (s *Service) Resume(ctx context.Context, id string, o ResumeOptions) (*job.
 		j.Attempt++
 		j.Model, j.Effort = req.Model, req.Effort
 		j.Status = job.Queued
+		j.QueuedAt = s.now()
+		j.ResumeRequestID = o.RequestID
 		j.PromptPath = s.Store.Path(j.ID, fmt.Sprintf("prompt-%d.md", j.Attempt))
 		j.LogPath = s.Store.Path(j.ID, fmt.Sprintf("attempt-%d.events.jsonl", j.Attempt))
 		j.EnginePID, j.EngineStart, j.WorkerPID, j.WorkerStart = 0, 0, 0, 0
@@ -371,26 +422,37 @@ func (s *Service) Resume(ctx context.Context, id string, o ResumeOptions) (*job.
 		j.CostUSD, j.Usage, j.NumTurns, j.DurationMS, j.CodeCheck = nil, nil, nil, nil, nil
 		return fileutil.WriteAtomic(j.PromptPath, prompt, 0o600)
 	})
+	if errors.Is(err, errDuplicateRequest) {
+		return j, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return s.launch(ctx, j)
 }
 
-// Cancel stops an active job and marks it cancelled.
+// Cancel stops an active job and marks it cancelled. Cancelling a job that is
+// already cancelled succeeds without changing it, so a repeated request is safe.
 func (s *Service) Cancel(ctx context.Context, id string) (*job.Job, error) {
+	errCancelled := errors.New("already cancelled")
 	j, err := s.Store.Update(id, func(j *job.Job) error {
+		if j.Status == job.Cancelled {
+			return errCancelled
+		}
 		if !j.Status.Active() {
 			return fmt.Errorf("job %s is not active (status %s)", j.ID, j.Status)
 		}
 		j.CancelRequested = true
 		return nil
 	})
+	if errors.Is(err, errCancelled) {
+		return j, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	if s.StopWorker(j) {
-		deadline := time.Now().Add(s.Cfg.CancelGrace.Duration + 20*time.Second)
+		deadline := time.Now().Add(s.Cfg.WorkerStopTimeout() + 5*time.Second)
 		for time.Now().Before(deadline) {
 			cur, err := s.Store.Load(id)
 			if err == nil && !cur.Status.Active() {
@@ -405,10 +467,14 @@ func (s *Service) Cancel(ctx context.Context, id string) (*job.Job, error) {
 	}
 	_ = s.LauncherFor(j.Launcher).Stop(ctx, j)
 	killGroup(j.EnginePID, j.EngineStart)
-	return s.finish(ctx, id, func(j *job.Job) {
+	j, err = s.finish(ctx, id, func(j *job.Job) {
 		j.Status = job.Cancelled
 		j.Note = "cancelled by request"
 	})
+	if errors.Is(err, ErrNotActive) {
+		return s.Store.Load(id)
+	}
+	return j, err
 }
 
 // SweepResult describes one orphan found by Sweep.
@@ -426,7 +492,11 @@ func (s *Service) Sweep(ctx context.Context, dryRun bool) ([]SweepResult, error)
 	}
 	var out []SweepResult
 	for _, j := range jobs {
-		if !j.Status.Active() || s.now().Sub(j.CreatedAt) < SweepGrace {
+		queued := j.QueuedAt
+		if queued.IsZero() {
+			queued = j.CreatedAt
+		}
+		if !j.Status.Active() || s.now().Sub(queued) < SweepGrace {
 			continue
 		}
 		if s.alive(ctx, j) {
@@ -438,7 +508,7 @@ func (s *Service) Sweep(ctx context.Context, dryRun bool) ([]SweepResult, error)
 				cur.Status = job.Interrupted
 				cur.Note = fmt.Sprintf("job was orphaned: its worker and engine process are gone (reboot, crash or manual stop); "+
 					"resume with: agent-jobs resume %s", cur.ID)
-			}, func(cur *job.Job) bool { return cur.Status.Active() && !s.alive(ctx, cur) })
+			}, func(cur *job.Job) bool { return cur.QueuedAt.Equal(j.QueuedAt) && !s.alive(ctx, cur) })
 			r.Marked = err == nil
 		}
 		out = append(out, r)
@@ -453,11 +523,16 @@ func (s *Service) alive(ctx context.Context, j *job.Job) bool {
 	return proc.Alive(j.WorkerPID, j.WorkerStart) || proc.Alive(j.EnginePID, j.EngineStart)
 }
 
-// finish applies a terminal transition, records the attempt, and sends the
-// job.finished notification. Optional guards must all hold for the update to apply.
+// finish applies a terminal transition to an active job, records the attempt,
+// and sends the job.finished notification. It returns ErrNotActive when the
+// job was already finished, so each attempt is finished and notified at most
+// once. Optional guards must all hold for the update to apply.
 func (s *Service) finish(ctx context.Context, id string, apply func(*job.Job), guards ...func(*job.Job) bool) (*job.Job, error) {
 	errSkip := errors.New("guard rejected update")
 	j, err := s.Store.Update(id, func(j *job.Job) error {
+		if !j.Status.Active() {
+			return fmt.Errorf("%w: job %s is %s", ErrNotActive, j.ID, j.Status)
+		}
 		for _, g := range guards {
 			if !g(j) {
 				return errSkip

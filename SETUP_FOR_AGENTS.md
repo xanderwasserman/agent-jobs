@@ -126,7 +126,7 @@ Host runner-host
     IdentityFile ~/.ssh/agent_jobs
 ```
 
-The human then connects once interactively (`ssh runner-host true`) to accept the host key. The client always uses `BatchMode=yes`, so passphrase prompts will not work; use an agent or a key the human is comfortable leaving unencrypted for this purpose.
+The runner account's login shell must be POSIX compatible (`sh`, `bash`, `dash`, `zsh`; not `fish`), because the client sends commands that the remote shell interprets. The human then connects once interactively (`ssh runner-host true`) to accept the host key. The client always uses `BatchMode=yes`, so passphrase prompts will not work; use an agent or a key the human is comfortable leaving unencrypted for this purpose.
 
 The assistant may verify (this reveals no secrets):
 
@@ -200,7 +200,7 @@ On the client, inspect the delivery record (this shows no secrets):
 agent-jobs client status ID | grep -A 12 '"notifications"'
 ```
 
-Expected for a configured webhook: an entry with `"event": "job.finished"`, `"delivered": true` and a 2xx `status_code`. Expected without a webhook: `"skipped": true` and `"error": "no webhook configured"`.
+Expected for a configured webhook: an entry with `"event": "job.finished"`, `"delivered": true` and `"status_code": 200` (only HTTP 200 counts as delivered). Expected without a webhook: `"skipped": true` and `"error": "no webhook configured"`.
 
 If delivery failed, `error` shows the HTTP status or transport error after all retries. Common causes: the URL is not reachable from the runner, the receiver rejects the key, or TLS problems. The human confirms on the receiver side that a `job.finished` payload with the right `job_id` arrived. Do not dump request headers on the receiver to debug, since they contain the key.
 

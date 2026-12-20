@@ -70,6 +70,7 @@ type Runner struct {
 	ForgeHook        string            `toml:"forge_hook"`
 	PRLookupAttempts int               `toml:"pr_lookup_attempts"`
 	PRLookupDelay    Duration          `toml:"pr_lookup_delay"`
+	CodeCheckTimeout Duration          `toml:"code_check_timeout"`
 	WebhookAttempts  int               `toml:"webhook_attempts"`
 	WebhookBackoff   Duration          `toml:"webhook_backoff"`
 	WebhookTimeout   Duration          `toml:"webhook_timeout"`
@@ -152,6 +153,7 @@ func RunnerDefaults() Runner {
 		DefaultEngine:    "claude",
 		PRLookupAttempts: 4,
 		PRLookupDelay:    Duration{3 * time.Second},
+		CodeCheckTimeout: Duration{2 * time.Minute},
 		WebhookAttempts:  4,
 		WebhookBackoff:   Duration{2 * time.Second},
 		WebhookTimeout:   Duration{15 * time.Second},
@@ -227,8 +229,11 @@ func (c Runner) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("launcher must be auto, systemd or direct, got %q", c.Launcher))
 	}
-	if c.StallTimeout.Duration < 0 || c.ResultGrace.Duration < 0 {
+	if c.StallTimeout.Duration < 0 || c.ResultGrace.Duration < 0 || c.CancelGrace.Duration < 0 {
 		errs = append(errs, errors.New("durations must not be negative"))
+	}
+	if c.CodeCheckTimeout.Duration <= 0 {
+		errs = append(errs, errors.New("code_check_timeout must be positive"))
 	}
 	if c.PRLookupAttempts < 1 || c.WebhookAttempts < 1 {
 		errs = append(errs, errors.New("pr_lookup_attempts and webhook_attempts must be at least 1"))
@@ -239,6 +244,27 @@ func (c Runner) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// engineDrainBudget covers the worker's output drain and bookkeeping after
+// the engine has been stopped.
+const engineDrainBudget = 15 * time.Second
+
+// WorkerStopTimeout bounds how long a worker needs after SIGTERM to stop its
+// engine (SIGINT, SIGTERM and SIGKILL, cancel_grace apart), drain its output,
+// finish a code check, record the outcome and deliver the job.finished
+// webhook with all retries.
+func (c Runner) WorkerStopTimeout() time.Duration {
+	webhook := time.Duration(0)
+	backoff := c.WebhookBackoff.Duration
+	for i := 1; i <= max(c.WebhookAttempts, 1); i++ {
+		webhook += c.WebhookTimeout.Duration
+		if i < c.WebhookAttempts {
+			webhook += backoff
+			backoff *= 2
+		}
+	}
+	return 3*c.CancelGrace.Duration + engineDrainBudget + c.CodeCheckTimeout.Duration + webhook
 }
 
 // EngineConfig returns overrides for an engine, or the zero value.

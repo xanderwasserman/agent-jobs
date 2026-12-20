@@ -12,12 +12,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/xanderwasserman/agent-jobs/internal/fileutil"
 )
-
-// AgyDefaultModel is used when no model is given and none is configured.
-const AgyDefaultModel = "gemini-4-neon-high"
 
 // Agy drives the Antigravity CLI with stream-json input and output.
 type Agy struct {
@@ -30,9 +28,6 @@ type Agy struct {
 func NewAgy(b Base, settingsPath string) *Agy {
 	if b.Bin == "" {
 		b.Bin = "agy"
-	}
-	if b.DefaultModel == "" {
-		b.DefaultModel = AgyDefaultModel
 	}
 	if settingsPath == "" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -55,7 +50,8 @@ func effortSuffix(model string) string {
 	return ""
 }
 
-// Validate implements Adapter.
+// Validate implements Adapter. The model is optional; without one the CLI
+// uses its own default model.
 func (a *Agy) Validate(r *Request) error {
 	if err := rejectBudget("agy", r); err != nil {
 		return err
@@ -63,7 +59,7 @@ func (a *Agy) Validate(r *Request) error {
 	if r.Model == "" {
 		r.Model = a.DefaultModel
 	}
-	if !ValidModelID(r.Model) {
+	if r.Model != "" && !ValidModelID(r.Model) {
 		return fmt.Errorf("invalid model id %q", r.Model)
 	}
 	if r.Effort != "" && !slices.Contains(Efforts, r.Effort) {
@@ -97,7 +93,12 @@ func (a *Agy) Prepare(_ context.Context, r Request) error {
 
 // TrustWorkspaces idempotently adds paths to the trustedWorkspaces list of a
 // JSON settings file, preserving other keys and the file mode, under a lock.
+// When the settings file is a symlink, its target is updated.
 func TrustWorkspaces(settingsPath string, paths []string) error {
+	settingsPath, err := resolveSymlink(settingsPath)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
 		return err
 	}
@@ -151,6 +152,26 @@ func TrustWorkspaces(settingsPath string, paths []string) error {
 	return fileutil.WriteAtomic(settingsPath, append(out, '\n'), mode)
 }
 
+// resolveSymlink follows path while it is a symlink, including dangling ones,
+// and returns the final target path.
+func resolveSymlink(path string) (string, error) {
+	for range 40 {
+		target, err := os.Readlink(path)
+		if err != nil {
+			var pe *os.PathError
+			if errors.As(err, &pe) && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EINVAL)) {
+				return path, nil
+			}
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return "", fmt.Errorf("%s: too many levels of symbolic links", path)
+}
+
 // AuthEnv implements Adapter.
 func (a *Agy) AuthEnv() []string { return a.authEnv() }
 
@@ -175,7 +196,10 @@ func (a *Agy) Command(r Request) (Invocation, error) {
 		return Invocation{}, err
 	}
 	args := []string{a.Bin, "--print=", "--input-format", "stream-json", "--output-format", "stream-json",
-		"--dangerously-skip-permissions", "--model", r.Model}
+		"--dangerously-skip-permissions"}
+	if r.Model != "" {
+		args = append(args, "--model", r.Model)
+	}
 	if r.Effort != "" {
 		args = append(args, "--effort", r.Effort)
 	}

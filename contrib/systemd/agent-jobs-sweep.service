@@ -1,6 +1,0 @@
-[Unit]
-Description=agent-jobs: mark orphaned jobs interrupted
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/agent-jobs sweep
