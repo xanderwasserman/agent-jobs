@@ -1,0 +1,100 @@
+#!/bin/sh
+# Template custom engine adapter for agent-jobs.
+#
+# Copy to ~/.config/agent-jobs/engines/<name>, make it executable, and adapt
+# the run_cli function to your CLI. agent-jobs calls "<adapter> <operation>"
+# with the request as JSON on stdin and as AGENT_JOBS_* environment variables,
+# and reads the reply from stdout. A non-zero exit means the operation failed;
+# stderr becomes the error message.
+#
+# This template wraps a CLI that reads a prompt on stdin and prints plain text.
+# Its "exec" operation runs the CLI and turns the output into JSON lines, so
+# the event log, tail and parse all work without extra tools.
+
+set -eu
+
+CLI="${TEMPLATE_CLI:-mycli}"
+DEFAULT_MODEL="default"
+
+json_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' | tr -d '\r' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+}
+
+run_cli() {
+	"$CLI" --model "$AGENT_JOBS_MODEL" <"$AGENT_JOBS_PROMPT_FILE"
+}
+
+op="${1:-}"
+case "$op" in
+describe)
+	# auth_env: variable names forwarded into the job unit by name.
+	# assigns_session_id: true if agent-jobs should create a UUID session id.
+	# result_marker: substring identifying the final result line.
+	printf '{"auth_env":["MYCLI_API_KEY"],"assigns_session_id":false,"result_marker":"\\"type\\":\\"result\\""}\n'
+	;;
+validate)
+	if [ -n "${AGENT_JOBS_BUDGET_USD:-}" ]; then
+		echo "this engine does not support --budget-usd" >&2
+		exit 1
+	fi
+	if [ -n "${AGENT_JOBS_EFFORT:-}" ]; then
+		echo "this engine does not support --effort" >&2
+		exit 1
+	fi
+	printf '{"model":"%s"}\n' "$(json_escape "${AGENT_JOBS_MODEL:-$DEFAULT_MODEL}")"
+	;;
+prepare)
+	# Per-job setup such as trusting the workdir. Must be idempotent.
+	;;
+command)
+	if [ "${AGENT_JOBS_RESUME:-false}" = "true" ]; then
+		echo "this engine cannot resume sessions" >&2
+		exit 1
+	fi
+	self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+	printf '{"args":["%s","exec"],"stdin":"","env":["AGENT_JOBS_PROMPT_FILE=%s","AGENT_JOBS_MODEL=%s"]}\n' \
+		"$(json_escape "$self")" "$(json_escape "$AGENT_JOBS_PROMPT_FILE")" "$(json_escape "$AGENT_JOBS_MODEL")"
+	;;
+exec)
+	# Runs as the engine process inside the workdir; stdout is the event log.
+	out_file="$(mktemp)"
+	trap 'rm -f "$out_file"' EXIT
+	rc=0
+	run_cli >"$out_file" || rc=$?
+	while IFS= read -r line || [ -n "$line" ]; do
+		printf '{"type":"text","text":"%s"}\n' "$(json_escape "$line")"
+	done <"$out_file"
+	ok=false
+	[ "$rc" -eq 0 ] && ok=true
+	printf '{"type":"result","ok":%s,"exit_code":%d}\n' "$ok" "$rc"
+	exit "$rc"
+	;;
+parse)
+	log="$AGENT_JOBS_LOG_FILE"
+	if ! grep -q '"type":"result"' "$log" 2>/dev/null; then
+		printf '{"found":false}\n'
+		exit 0
+	fi
+	success=false
+	grep '"type":"result"' "$log" | tail -n 1 | grep -q '"ok":true' && success=true
+	summary="$(grep '"type":"text"' "$log" | sed -e 's/^{"type":"text","text":"//' -e 's/"}$//' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')"
+	printf '{"found":true,"success":%s,"summary":"%s"}\n' "$success" "$summary"
+	;;
+tail)
+	tail -n "${AGENT_JOBS_TAIL_LINES:-40}" "$AGENT_JOBS_LOG_FILE"
+	;;
+models)
+	printf '{"models":["%s"]}\n' "$DEFAULT_MODEL"
+	;;
+doctor)
+	if command -v "$CLI" >/dev/null 2>&1; then
+		printf '{"status":"pass","message":"%s found"}\n' "$(json_escape "$CLI")"
+	else
+		printf '{"status":"warn","message":"%s not found on PATH"}\n' "$(json_escape "$CLI")"
+	fi
+	;;
+*)
+	echo "unknown operation: $op" >&2
+	exit 2
+	;;
+esac

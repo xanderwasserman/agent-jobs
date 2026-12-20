@@ -1,0 +1,177 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xanderwasserman/agent-jobs/internal/config"
+)
+
+type env struct {
+	dir  string
+	fwd  *Forwarder
+	out  *bytes.Buffer
+	vars map[string]string
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("STUB_DIR", dir)
+	t.Setenv("TMPDIR", dir)
+	abs := func(name string) string {
+		p, err := filepath.Abs(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cfg := config.Client{Host: "runner-host", RemoteBin: abs("stub-agent-jobs.sh"), Retries: 3}
+	tr := &Transport{Cfg: cfg, SSH: abs("stub-ssh.sh"), SCP: abs("stub-scp.sh"), Sleep: func(time.Duration) {}}
+	e := &env{dir: dir, out: &bytes.Buffer{}, vars: map[string]string{}}
+	e.fwd = &Forwarder{T: tr, Getenv: func(k string) string { return e.vars[k] }, Stdout: e.out, Stderr: e.out}
+	return e
+}
+
+func (e *env) read(t *testing.T, name string) string {
+	t.Helper()
+	data, _ := os.ReadFile(filepath.Join(e.dir, name))
+	return string(data)
+}
+
+func TestForwardUploadsPromptAndPipesKey(t *testing.T) {
+	e := newEnv(t)
+	prompt := filepath.Join(t.TempDir(), "local prompt.md")
+	if err := os.WriteFile(prompt, []byte("the task"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.vars["HOOK_KEY"] = "k3y-value"
+	code, err := e.fwd.Forward(context.Background(), "start", []string{"--model", "opus", "--workdir", "~/work/repo",
+		"--prompt-file", prompt, "--webhook-url", "https://hooks.example.test/x", "--webhook-key-env", "HOOK_KEY"})
+	if err != nil || code != 0 {
+		t.Fatalf("forward: %d %v\n%s", code, err, e.out)
+	}
+	if strings.TrimSpace(e.out.String()) != "job-123" {
+		t.Fatalf("stdout %q", e.out)
+	}
+	runnerLog := e.read(t, "runner.log")
+	if !strings.Contains(runnerLog, "PROMPT the task") || !strings.Contains(runnerLog, "KEY k3y-value") {
+		t.Fatalf("runner log:\n%s", runnerLog)
+	}
+	if !strings.Contains(runnerLog, "--workdir ~/work/repo") || strings.Contains(runnerLog, prompt) ||
+		strings.Contains(runnerLog, "--webhook-key-env") || !strings.Contains(runnerLog, "--webhook-key-stdin") {
+		t.Fatalf("runner args:\n%s", runnerLog)
+	}
+	sshLog := e.read(t, "ssh.log")
+	for _, line := range strings.Split(sshLog, "\n") {
+		if (strings.HasPrefix(line, "ARGV") || strings.HasPrefix(line, "SCP")) && strings.Contains(line, "k3y-value") {
+			t.Fatalf("key in argv: %s", line)
+		}
+	}
+	if !strings.Contains(sshLog, "SCP") || !strings.Contains(sshLog, "BatchMode=yes") {
+		t.Fatalf("ssh log:\n%s", sshLog)
+	}
+	uploads, _ := filepath.Glob(filepath.Join(e.dir, "agent-jobs-upload.*"))
+	if len(uploads) != 0 {
+		t.Fatalf("upload dir not cleaned up: %v", uploads)
+	}
+}
+
+func TestForwardKeyErrors(t *testing.T) {
+	e := newEnv(t)
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--webhook-url", "https://x.test", "--webhook-key-env", "UNSET_VAR"}, "UNSET_VAR is unset or empty"},
+		{[]string{"--webhook-key-env", "HOOK_KEY"}, "requires --webhook-url"},
+		{[]string{"--webhook-url", "https://x.test", "--webhook-key-env", "--other"}, "requires an environment variable name"},
+		{[]string{"--webhook-key-stdin"}, "use --webhook-key-env"},
+	}
+	e.vars["HOOK_KEY"] = "k"
+	for _, tc := range cases {
+		code, err := e.fwd.Forward(context.Background(), "start", tc.args)
+		if err == nil || code != 2 || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: code=%d err=%v", tc.args, code, err)
+		}
+	}
+	if log := e.read(t, "ssh.log"); log != "" {
+		t.Fatalf("ssh called despite validation errors:\n%s", log)
+	}
+}
+
+func TestForwardEmptyKeyCleansUpNothingUploaded(t *testing.T) {
+	e := newEnv(t)
+	prompt := filepath.Join(t.TempDir(), "p.md")
+	_ = os.WriteFile(prompt, []byte("x"), 0o600)
+	e.vars["HOOK_KEY"] = "   "
+	if _, err := e.fwd.Forward(context.Background(), "start", []string{"--prompt-file", prompt,
+		"--webhook-url", "https://x.test", "--webhook-key-env", "HOOK_KEY"}); err == nil {
+		t.Fatal("empty key accepted")
+	}
+	uploads, _ := filepath.Glob(filepath.Join(e.dir, "agent-jobs-upload.*"))
+	if len(uploads) != 0 || e.read(t, "ssh.log") != "" {
+		t.Fatal("prompt uploaded despite the key error")
+	}
+}
+
+func TestForwardCleansUpWhenRunnerFails(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("STUB_RUNNER_EXIT", "3")
+	prompt := filepath.Join(t.TempDir(), "p.md")
+	_ = os.WriteFile(prompt, []byte("x"), 0o600)
+	code, err := e.fwd.Forward(context.Background(), "resume", []string{"job-1", "--prompt-file=" + prompt})
+	if err != nil || code != 3 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	uploads, _ := filepath.Glob(filepath.Join(e.dir, "agent-jobs-upload.*"))
+	if len(uploads) != 0 {
+		t.Fatalf("upload dir left behind: %v", uploads)
+	}
+	if !strings.Contains(e.read(t, "runner.log"), "PROMPT x") {
+		t.Fatal("prompt not uploaded")
+	}
+}
+
+func TestSSHRetries(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("STUB_SSH_FAILS", "2")
+	code, err := e.fwd.Forward(context.Background(), "status", []string{"job-1"})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+
+	e2 := newEnv(t)
+	t.Setenv("STUB_SSH_FAILS", "10")
+	code, err = e2.fwd.Forward(context.Background(), "status", []string{"job-1"})
+	if err == nil || code != 255 || !strings.Contains(err.Error(), "after 3 attempts") || !strings.Contains(err.Error(), "Connection refused") {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+}
+
+func TestNoHost(t *testing.T) {
+	tr := &Transport{Cfg: config.Client{Retries: 1}, SSH: "ssh"}
+	if _, err := tr.Exec(context.Background(), "true", nil, &bytes.Buffer{}, &bytes.Buffer{}); err != ErrNoHost {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":       "plain",
+		"":            "''",
+		"~/work/repo": "'~/work/repo'",
+		"it's":        `'it'\''s'`,
+		"a b":         "'a b'",
+		"$(x)":        "'$(x)'",
+	} {
+		if got := Quote(in); got != want {
+			t.Errorf("Quote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

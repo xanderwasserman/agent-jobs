@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-jobs: stop stale dev servers and watchers
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/agent-jobs reap
