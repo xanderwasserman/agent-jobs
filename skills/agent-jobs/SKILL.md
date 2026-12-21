@@ -72,7 +72,7 @@ agent-jobs client start ... \
 
 The webhook body (and `agent-jobs client result ID`, which has `"event": "job.result"`) is JSON with these key fields:
 
-- `event`: `job.finished`, or `job.stalled` when the engine has been silent for `stall_timeout` (the job is still running; usually just keep waiting or check `tail`).
+- `event`: `job.finished`, or `job.stalled` when the engine has been silent for `stall_timeout` (the job is still running; keep waiting by default, and only inspect `tail` if you are debugging the stall or the user asks).
 - `status`:
   - `succeeded`: done. Read `result_summary`.
   - `failed`: engine reported failure, exited without a result, could not start, or a code job failed verification. Read `note`.
@@ -85,15 +85,21 @@ The webhook body (and `agent-jobs client result ID`, which has `"event": "job.re
   - `CODE JOB COMPLETE: pushed head <sha> on branch <branch> (PR check skipped)`
   - `CODE JOB NOT COMPLETE (marked failed, exit 3): <reason>`
 - `pr_url`, `head_sha`, `pr_state`, `code_check`: code verification details.
-- `note`, `session_id`, `attempt`, `caller`, `caller_id`, `cost_usd`, `duration_ms`, `resume`, `host`. Unknown values are `null`.
+- `resume_client`: the command that continues the job from this client, `agent-jobs client resume ID [--prompt-file FILE]`. `resume` holds the runner-side form (`agent-jobs resume ...`), which only works on the runner itself.
+- `note`, `session_id`, `attempt`, `caller`, `caller_id`, `cost_usd`, `duration_ms`, `host`. Unknown values are `null`.
 
 Use `caller_id` to route the result back to the conversation or task that started it.
+
+### Use `result_summary`, not the raw tail
+
+The runner separates the compact final answer (`result_summary`) from the engine's raw reasoning stream so your context window and token usage stay small. Act on `result_summary`, `status` and `note` from the webhook payload or from `agent-jobs client result ID`.
+
+Do not run `agent-jobs client tail` (especially with `--raw` or a large `-n`) or read the raw `attempt-*.events.jsonl` logs during normal runs. Use them only to debug a failed or stalled job, or when the user explicitly asks to inspect the raw tail, and start with the default `-n`.
 
 ## Check progress
 
 ```sh
 agent-jobs client status ID          # full job record as JSON
-agent-jobs client tail ID            # readable recent events; -n 100 for more, --raw for raw lines
 agent-jobs client list --active      # queued and running jobs
 agent-jobs client list --caller my-agent --limit 10
 agent-jobs client cancel ID          # stop an active job
@@ -102,9 +108,15 @@ agent-jobs client check-code --job ID   # re-run code verification; exit 0 compl
 
 `status` also shows `notifications`, which records whether each webhook was delivered.
 
+For debugging only (a failed or stalled job, or when the user asks to see the raw output):
+
+```sh
+agent-jobs client tail ID            # readable recent engine events; -n N for more, --raw for raw log lines
+```
+
 ## Resume
 
-Resume a job that is `failed`, `interrupted`, `oom`, `cancelled` or even `succeeded` (to ask a follow-up). It continues the same engine session as a new attempt and notifies the same webhook.
+Resume a job that is `failed`, `interrupted`, `oom`, `cancelled` or even `succeeded` (to ask a follow-up). It continues the same engine session as a new attempt and notifies the same webhook. Use the `client` form below (also given in the payload's `resume_client` field); `agent-jobs resume` without `client` works only on the runner.
 
 ```sh
 agent-jobs client resume ID                              # default continuation prompt

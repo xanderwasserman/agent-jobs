@@ -123,11 +123,12 @@ agent-jobs client start --engine claude --model sonnet --workdir '~/src/some-rep
 # prints a job id such as 20260102-150405-a1b2c3
 
 agent-jobs client status 20260102-150405-a1b2c3
-agent-jobs client tail 20260102-150405-a1b2c3
 agent-jobs client result 20260102-150405-a1b2c3
 ```
 
 Quote `~` in `--workdir` so it is expanded on the runner, not on the client.
+
+`agent-jobs client tail 20260102-150405-a1b2c3` shows the engine's recent events while a job runs. It is meant for people and for debugging; calling AI agents should read `result_summary` instead (see [Guidance for calling agents](#guidance-for-calling-agents)).
 
 ## Architecture
 
@@ -265,6 +266,8 @@ List jobs, newest first, as a table (`ID STATUS KIND ENGINE MODEL ATTEMPT CALLER
 #### `tail ID`
 
 Show a readable view of the current attempt's recent engine events (assistant text, tool calls, results), followed by a `-- job <id>: <status> (attempt N)` line. Prints `no output yet (status ...)` before the engine has written anything.
+
+`tail` is for people and for debugging a failed or stalled job. Calling AI agents should not use it, or read the raw `attempt-*.events.jsonl` logs, during normal runs; see [Guidance for calling agents](#guidance-for-calling-agents).
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -481,6 +484,16 @@ See [contrib/client.example.toml](contrib/client.example.toml).
 
 When a job reaches a terminal status the runner POSTs a `job.finished` event to the job's `--webhook-url`. If the engine produces no output for `stall_timeout` while running, it sends one `job.stalled` event for that attempt (the job keeps running; `status` is `running` and `note` explains the stall).
 
+### Guidance for calling agents
+
+The runner keeps the compact final answer (`result_summary`) separate from the engine's raw reasoning stream (the event log), so a calling AI agent can act on the outcome without loading the whole run into its context window or spending tokens on it.
+
+- Read `result_summary`, `status` and `note` from the webhook payload, or from `agent-jobs client result ID` when polling.
+- Do not run `agent-jobs client tail` (especially with `--raw` or a large `-n`) or read `attempt-*.events.jsonl` during normal runs.
+- Use `tail` or the raw logs only to debug a failed or stalled job, or when the user explicitly asks to inspect the raw output. Start with the default `-n`.
+- On a `job.stalled` event, keep waiting by default; inspecting `tail` counts as debugging.
+- From a client machine, continue a job with the command in `resume_client`; `resume` is the equivalent command on the runner.
+
 **There is no default hub.** If a job has no webhook configured, nothing is sent; the notification is recorded on the job as skipped (`"skipped": true, "error": "no webhook configured"`).
 
 ### Request
@@ -536,6 +549,7 @@ Every field is always present; fields whose value is unknown or empty are `null`
   "started_at": "2026-01-02T15:04:06.010203Z",
   "finished_at": "2026-01-02T15:16:20.522203Z",
   "resume": "agent-jobs resume 20260102-150405-a1b2c3 [--prompt-file FILE]",
+  "resume_client": "agent-jobs client resume 20260102-150405-a1b2c3 [--prompt-file FILE]",
   "host": "runner-host"
 }
 ```
@@ -550,16 +564,17 @@ Every field is always present; fields whose value is unknown or empty are `null`
 | `engine`, `model`, `effort` | Engine settings used for this attempt |
 | `attempt` | Attempt number, starting at 1 |
 | `session_id` | Engine session or conversation id (`null` if never reported) |
-| `log_path` | Event log of the attempt on the runner |
+| `log_path` | Event log of the attempt on the runner (raw engine events; for debugging, not for routine reading by calling agents) |
 | `result_summary` | The engine's final answer (truncated to 16 KiB); for code jobs it starts with a `CODE JOB COMPLETE` or `CODE JOB NOT COMPLETE` line |
 | `pr_url`, `head_sha`, `pr_state` | From the code check (`null` for writing jobs) |
-| `note` | Why the job ended this way (failure reason, OOM evidence, stall notice, resume hint) |
+| `note` | Why the job ended this way (failure reason, OOM evidence, stall notice). `interrupted` and `oom` notes end with `resume with: agent-jobs resume <id> on the runner, or agent-jobs client resume <id> from a client` |
 | `duration_ms`, `cost_usd`, `usage`, `num_turns` | As reported by the engine (`cost_usd` only from `claude`) |
 | `kind` | `writing` or `code` |
 | `code_check` | Full code-check verdict (`null` unless a code job succeeded at engine level) |
 | `caller`, `caller_id` | Echoed from `start` |
 | `started_at`, `finished_at` | UTC timestamps of the attempt |
-| `resume` | Command hint for continuing the job |
+| `resume` | Command that continues the job when run on the runner |
+| `resume_client` | Command that continues the job from a client machine (`agent-jobs client resume ...`) |
 | `host` | `host_label` from the runner config, or the machine hostname when it is unset (`null` if the hostname cannot be determined) |
 
 ## Engine adapters

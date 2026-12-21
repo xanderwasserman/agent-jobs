@@ -351,7 +351,7 @@ func (o outcome) oomKilled() bool { return o.oomBefore >= 0 && o.oomAfter > o.oo
 // then reported failures and plain exits.
 func classify(o outcome) (job.Status, string, int) {
 	res, code := o.result, o.exitCode
-	resume := "resume with: agent-jobs resume " + o.jobID
+	resume := job.ResumeNote(o.jobID)
 	switch {
 	case res.Found && res.Success:
 		if o.killedByUs && o.resultSeen {
@@ -470,7 +470,7 @@ func (s *Service) abort(ctx context.Context, id, while string, cause error) erro
 		case j.CancelRequested:
 			j.Status, j.Note = job.Cancelled, "cancelled by request "+while
 		case ctx.Err() != nil:
-			j.Status, j.Note = job.Interrupted, fmt.Sprintf("worker was stopped %s; resume with: agent-jobs resume %s", while, j.ID)
+			j.Status, j.Note = job.Interrupted, fmt.Sprintf("worker was stopped %s; %s", while, job.ResumeNote(j.ID))
 		default:
 			j.Status, j.Note = job.Failed, fmt.Sprintf("error %s: %v", while, cause)
 		}

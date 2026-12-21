@@ -50,6 +50,9 @@ func TestClassify(t *testing.T) {
 			if status != tc.status || !strings.HasPrefix(note, tc.note) {
 				t.Fatalf("got %s %q, want %s %q", status, note, tc.status, tc.note)
 			}
+			if resumable := status == job.OOM || status == job.Interrupted; resumable != strings.HasSuffix(note, job.ResumeNote("j1")) {
+				t.Fatalf("%s note %q: resume note present %v", status, note, !resumable)
+			}
 		})
 	}
 }

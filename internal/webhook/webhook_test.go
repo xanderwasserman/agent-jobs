@@ -153,13 +153,14 @@ func TestPayloadFieldsAlwaysPresent(t *testing.T) {
 	}
 	fields := []string{"event", "job_id", "status", "exit_code", "workdir", "engine", "model", "effort", "attempt",
 		"session_id", "log_path", "result_summary", "pr_url", "head_sha", "pr_state", "note", "duration_ms", "cost_usd",
-		"usage", "kind", "code_check", "caller", "caller_id", "num_turns", "started_at", "finished_at", "resume", "host"}
+		"usage", "kind", "code_check", "caller", "caller_id", "num_turns", "started_at", "finished_at", "resume", "resume_client", "host"}
 	for _, f := range fields {
 		if _, ok := m[f]; !ok {
 			t.Errorf("payload lacks %q", f)
 		}
 	}
-	if m["event"] != EventStalled || m["exit_code"] != nil || m["host"] != nil || !strings.Contains(m["resume"].(string), "resume j1") {
+	if m["event"] != EventStalled || m["exit_code"] != nil || m["host"] != nil || m["resume"] != "agent-jobs resume j1 [--prompt-file FILE]" ||
+		m["resume_client"] != "agent-jobs client resume j1 [--prompt-file FILE]" {
 		t.Errorf("unexpected payload %s", data)
 	}
 }

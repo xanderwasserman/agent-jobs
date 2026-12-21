@@ -190,9 +190,10 @@ Watch it:
 
 ```sh
 agent-jobs client status ID      # "status": queued -> running -> succeeded
-agent-jobs client tail ID
 agent-jobs client result ID      # "result_summary" should contain "pong"
 ```
+
+When using agent-jobs later, read `result_summary` from the webhook payload or `result`, not the raw engine output: the runner keeps the final answer separate from the reasoning stream so the calling agent's context and token usage stay small. Run `agent-jobs client tail ID` or read `attempt-*.events.jsonl` only to debug a failed or stalled job, or when the human asks to see the raw output. To continue a job from the client, use the `resume_client` command from the payload (`agent-jobs client resume ID`).
 
 ## Step 6: Verify the webhook (ASSISTANT, with HUMAN for the receiver side)
 

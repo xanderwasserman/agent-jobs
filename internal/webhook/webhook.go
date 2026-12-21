@@ -120,6 +120,7 @@ type Payload struct {
 	StartedAt     *time.Time     `json:"started_at"`
 	FinishedAt    *time.Time     `json:"finished_at"`
 	Resume        string         `json:"resume"`
+	ResumeClient  string         `json:"resume_client"`
 	Host          *string        `json:"host"`
 }
 
@@ -138,7 +139,8 @@ func BuildPayload(event string, j *job.Job, hostLabel string) Payload {
 		SessionID: strPtr(j.SessionID), LogPath: strPtr(j.LogPath), ResultSummary: strPtr(j.ResultSummary),
 		Note: strPtr(j.Note), DurationMS: j.DurationMS, CostUSD: j.CostUSD, Usage: j.Usage, Kind: j.Kind,
 		CodeCheck: j.CodeCheck, Caller: strPtr(j.Caller), CallerID: strPtr(j.CallerID), NumTurns: j.NumTurns,
-		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Resume: j.ResumeHint(), Host: strPtr(hostLabel),
+		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Resume: j.ResumeHint(), ResumeClient: j.ClientResumeHint(),
+		Host: strPtr(hostLabel),
 	}
 	if c := j.CodeCheck; c != nil {
 		p.PRURL, p.HeadSHA, p.PRState = strPtr(c.PRURL), strPtr(c.HeadSHA), strPtr(c.PRState)
