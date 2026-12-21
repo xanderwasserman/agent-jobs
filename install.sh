@@ -11,6 +11,8 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 ROLE=""
 SOURCE="auto"
 VERSION="latest"
+VERSION_SET=0
+SOURCE_FLAG=""
 BINARY=""
 WITH_REAPER=0
 HOST=""
@@ -35,6 +37,8 @@ Options:
   --host HOST       Runner SSH host to write into the client config (client)
   --no-doctor       Skip the doctor preflight at the end
   -h, --help        Show this help
+
+--from-source, --download and --binary are mutually exclusive.
 USAGE
 }
 
@@ -42,6 +46,15 @@ log() { printf '==> %s\n' "$*"; }
 die() {
 	printf 'install.sh: %s\n' "$*" >&2
 	exit 1
+}
+
+# set_source records the install mode; different mode flags conflict.
+set_source() {
+	if [ -n "$SOURCE_FLAG" ] && [ "$SOURCE_FLAG" != "$2" ]; then
+		die "$SOURCE_FLAG and $2 cannot be combined"
+	fi
+	SOURCE="$1"
+	SOURCE_FLAG="$2"
 }
 
 # add_role combines role flags: repeating one keeps it, mixing them means both.
@@ -63,17 +76,19 @@ while [ $# -gt 0 ]; do
 		BIN_DIR="$2"
 		shift
 		;;
-	--from-source) SOURCE="source" ;;
-	--download) SOURCE="download" ;;
+	--from-source) set_source source --from-source ;;
+	--download) set_source download --download ;;
 	--binary)
 		[ $# -ge 2 ] || die "--binary needs a value"
-		SOURCE="file"
+		[ -z "$BINARY" ] || [ "$BINARY" = "$2" ] || die "--binary given more than once"
+		set_source file --binary
 		BINARY="$2"
 		shift
 		;;
 	--version)
 		[ $# -ge 2 ] || die "--version needs a value"
 		VERSION="$2"
+		VERSION_SET=1
 		shift
 		;;
 	--with-reaper) WITH_REAPER=1 ;;
@@ -96,6 +111,11 @@ done
 	usage >&2
 	exit 2
 }
+if [ "$VERSION_SET" -eq 1 ]; then
+	case "$SOURCE" in
+	file | source) die "--version only applies to downloads and cannot be combined with $SOURCE_FLAG" ;;
+	esac
+fi
 
 newline='
 '
@@ -168,8 +188,15 @@ download_release() {
 }
 
 copy_binary() {
-	[ -f "$BINARY" ] || die "no such file: $BINARY"
+	[ ! -d "$BINARY" ] || die "$BINARY is a directory, not a binary"
+	[ -e "$BINARY" ] || die "no such file: $BINARY"
+	[ -f "$BINARY" ] || die "$BINARY is not a regular file"
 	cp "$BINARY" "$TMP_DIR/agent-jobs"
+	out="$("$TMP_DIR/agent-jobs" version 2>/dev/null)" || die "$BINARY does not run on this machine"
+	case "$out" in
+	"agent-jobs "*) ;;
+	*) die "$BINARY is not an agent-jobs binary" ;;
+	esac
 }
 
 install_binary() {

@@ -87,14 +87,14 @@ Use `./install.sh --both` to set up a single machine as runner and client.
 | `--bin-dir DIR` | Install directory (default `$HOME/.local/bin`, or `$AGENT_JOBS_BIN_DIR`) |
 | `--from-source` | Build with Go from this checkout (default when Go and the source are present) |
 | `--download` | Download a published release binary instead of building |
-| `--binary FILE` | Install this prebuilt binary (for example from `make dist`) |
-| `--version TAG` | Release tag to download (default `latest`) |
+| `--binary FILE` | Install this prebuilt binary (for example from `make dist`); it must run on this machine |
+| `--version TAG` | Release tag to download (default `latest`); not valid with `--from-source` or `--binary` |
 | `--with-reaper` | Also enable the hourly stale dev-server reaper (runner) |
 | `--host HOST` | Runner SSH host to write into the client config (client); must not start with `-` |
 | `--no-doctor` | Skip the doctor preflight at the end |
 | `-h`, `--help` | Show help |
 
-The installer is idempotent and safe to re-run. It never overwrites an existing `config.toml` or `client.toml`.
+`--from-source`, `--download` and `--binary` are mutually exclusive. The installer is idempotent and safe to re-run. It never overwrites an existing `config.toml` or `client.toml`.
 
 ### Building from source or downloading a release
 

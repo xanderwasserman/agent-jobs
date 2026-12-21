@@ -25,13 +25,16 @@ fmt:
 	gofmt -w .
 
 dist:
-	@mkdir -p dist
+	@mkdir -p dist && rm -f dist/checksums.txt
 	@for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; \
 		echo "building $$os/$$arch"; \
 		GOOS=$$os GOARCH=$$arch $(GOBUILD) -o dist/$(BINARY)-$$os-$$arch ./cmd/agent-jobs || exit 1; \
 	done
-	cd dist && sha256sum $(BINARY)-* > checksums.txt
+	@if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"; \
+	elif command -v shasum >/dev/null 2>&1; then sum="shasum -a 256"; \
+	else echo "dist: sha256sum or shasum is required to write checksums.txt" >&2; exit 1; fi; \
+	cd dist && $$sum $(BINARY)-* > checksums.txt
 
 clean:
 	rm -rf bin dist
