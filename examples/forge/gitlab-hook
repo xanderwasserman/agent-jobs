@@ -1,0 +1,19 @@
+#!/bin/sh
+# Example forge hook for agent-jobs using the GitLab CLI (glab) and jq.
+# Set forge_hook = "/path/to/gitlab-hook" in the runner config.
+#
+# Input (environment): AGENT_JOBS_REPO, AGENT_JOBS_BRANCH, AGENT_JOBS_DIR,
+# AGENT_JOBS_REMOTE_URL. The hook runs inside the checkout.
+# Output (stdout): {"found": false} or
+# {"found": true, "number": N, "url": "...", "state": "OPEN|MERGED|CLOSED",
+#  "draft": false, "head_sha": "..."}. Exit non-zero if the lookup failed.
+
+set -eu
+
+mrs="$(glab mr list --source-branch "$AGENT_JOBS_BRANCH" --all --output json)"
+printf '%s' "$mrs" | jq -c '
+  map({number: .iid, url: .web_url,
+       state: ({"opened": "OPEN", "merged": "MERGED"}[.state] // "CLOSED"),
+       draft: (.draft // false), head_sha: .sha})
+  | sort_by(if .state == "OPEN" then 0 elif .state == "MERGED" then 1 else 2 end)
+  | if length == 0 then {found: false} else (.[0] + {found: true}) end'

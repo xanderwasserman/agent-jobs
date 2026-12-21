@@ -1,0 +1,8 @@
+# Client configuration: ~/.config/agent-jobs/client.toml
+# The runner host can also be given with --host or $AGENT_JOBS_HOST.
+
+host = "runner"            # an SSH destination, e.g. a Host alias from ~/.ssh/config
+# ssh_options = ["ServerAliveInterval=30"]
+# remote_bin = 'PATH="$HOME/.local/bin:$HOME/bin:$PATH" agent-jobs'
+# retries = 3
+# retry_delay = "2s"
