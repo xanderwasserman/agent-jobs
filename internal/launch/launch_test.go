@@ -25,6 +25,7 @@ func TestSystemdArgsForwardEnvByName(t *testing.T) {
 	for _, want := range []string{"--user", "--unit=agent-jobs-job-x-a1.service", "--setenv=AJ_TEST_TOKEN ",
 		"--property=MemoryHigh=3584M", "--property=MemoryMax=4608M", "--property=MemorySwapMax=1G",
 		"--property=OOMPolicy=continue", "--property=TimeoutStopSec=75s", "--property=KillMode=mixed",
+		"--property=UMask=0077",
 		"-- /bin/agent-jobs run-job x"} {
 		if !strings.Contains(joined+" ", want) {
 			t.Errorf("args lack %q: %s", want, joined)

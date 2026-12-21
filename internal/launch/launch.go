@@ -106,12 +106,14 @@ func (Systemd) Name() string { return "systemd" }
 // forwarded by name only, so their values never appear on a command line.
 // OOMPolicy=continue keeps the unit running when the kernel OOM killer
 // removes one process, so the worker can classify the outcome itself.
+// UMask=0077 keeps runner.log and every file the job creates private.
 func (Systemd) Args(s Spec) []string {
 	stop := max(s.StopTimeout, time.Second)
 	args := []string{"--user", "--quiet", "--collect", "--unit=" + s.Unit,
 		"--description=" + s.Description,
 		"--property=StandardOutput=append:" + s.LogPath,
 		"--property=StandardError=append:" + s.LogPath,
+		"--property=UMask=0077",
 		"--property=KillMode=mixed",
 		"--property=OOMPolicy=continue",
 		fmt.Sprintf("--property=TimeoutStopSec=%ds", int64(math.Ceil(stop.Seconds()))),

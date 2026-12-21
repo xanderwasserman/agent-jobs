@@ -55,7 +55,7 @@ On the runner machine, from a checkout of this repository:
 ./install.sh --runner
 ```
 
-This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`. The installer writes the unit files itself, so `install.sh --runner --download` works without a source checkout once a release is published. If `AGENT_JOBS_CONFIG_DIR`, `AGENT_JOBS_STATE_DIR`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set during installation, the units set the same variables, so timers use the same directories as the runner.
+This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` with mode 0700 for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`. The installer writes the unit files itself, so `install.sh --runner --download` works without a source checkout once a release is published. If `AGENT_JOBS_CONFIG_DIR`, `AGENT_JOBS_STATE_DIR`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set during installation, the units set the same variables, so timers use the same directories as the runner.
 
 Add `--with-reaper` to also enable the hourly stale dev-server reaper. If lingering is off, the installer tells you; enable it so jobs survive logout and timers run after boot:
 
@@ -417,7 +417,7 @@ Every key is optional. See [contrib/config.example.toml](contrib/config.example.
 | `cancel_grace` | `"10s"` | Wait between stop signals when cancelling; also sizes the systemd stop timeout |
 | `poll_interval` | `"2s"` | Lock polling and supervision interval |
 | `default_engine` | `"claude"` | Engine used when `--engine` is omitted |
-| `host_label` | `""` | Sent as `host` in webhook payloads (`null` when empty) |
+| `host_label` | `""` | Sent as `host` in webhook payloads; when empty, the machine hostname is used (`null` if it cannot be determined) |
 | `forge_hook` | `""` | Executable used instead of `gh` for PR lookups |
 | `pr_lookup_attempts` | `4` | PR lookup attempts (at least 1) |
 | `pr_lookup_delay` | `"3s"` | Delay between PR lookup attempts |
@@ -560,7 +560,7 @@ Every field is always present; fields whose value is unknown or empty are `null`
 | `caller`, `caller_id` | Echoed from `start` |
 | `started_at`, `finished_at` | UTC timestamps of the attempt |
 | `resume` | Command hint for continuing the job |
-| `host` | `host_label` from the runner config |
+| `host` | `host_label` from the runner config, or the machine hostname when it is unset (`null` if the hostname cannot be determined) |
 
 ## Engine adapters
 

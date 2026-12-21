@@ -81,7 +81,7 @@ cd ~/src/agent-jobs
 ./install.sh --runner
 ```
 
-Add `--with-reaper` if the human wants the hourly stale dev-server reaper. If Go is not installed on the runner, build with `make dist` on a machine that has Go, copy the matching `dist/agent-jobs-<os>-<arch>` over and pass it with `--binary FILE`. `--download` works only once a release is published. If `~/.local/bin` is not on `PATH`, tell the human which profile line to add rather than editing dotfiles silently.
+Add `--with-reaper` if the human wants the hourly stale dev-server reaper. If Go is not installed on the runner, build with `make dist` on a machine that has Go, copy the matching `dist/agent-jobs-<os>-<arch>` over and pass it with `--binary FILE`. `--download` works only once a release is published. If `~/.local/bin` is not on `PATH`, tell the human which profile line to add rather than editing dotfiles silently, or rerun the installer with `--bin-dir DIR` pointing at a directory already on `PATH` (for example `/usr/local/bin` when the user can write to it).
 
 ### 2.5 Run the runner doctor (ASSISTANT)
 
@@ -159,6 +159,8 @@ Skip this step if no webhook is wanted.
 1. The human chooses a random secret, for example by running `openssl rand -hex 32` in their own terminal, and configures the receiving endpoint to accept it (by default as `Authorization: Bearer <key>`).
 2. The human puts the secret in an environment variable on the **client**, in the environment of the agent process that will submit jobs (for example a service environment file with mode 0600, or a secret manager). This guide calls it `AGENT_JOBS_WEBHOOK_KEY`.
 3. The human confirms to the assistant that the variable is set. The assistant checks presence only, with the snippet from [Rules for the assistant](#rules-for-the-assistant).
+
+Payloads carry a `host` field: `host_label` from the runner's `config.toml`, or the runner's hostname when that key is unset or empty (`null` if the hostname cannot be determined). Set `host_label` only if the human wants a different name.
 
 The key travels from the client to the runner over SSH stdin and is stored on the runner in the job directory with mode 0600. It is never on a command line.
 

@@ -23,6 +23,7 @@ Guidance for AI coding agents working on this repository. To install or use agen
 | `contrib/` | Example configs (the systemd user units are written by `install.sh`) |
 | `examples/` | Template custom engine adapter and example forge hook |
 | `install.sh` | Installer for runner and client |
+| `install_test.go` | Runs `install.sh` against a throwaway `HOME` |
 
 ## Build, test, lint
 

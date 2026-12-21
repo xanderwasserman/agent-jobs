@@ -571,7 +571,7 @@ func (s *Service) notify(ctx context.Context, j *job.Job, event string) (*job.Jo
 		if err != nil {
 			n = job.Notification{Event: event, At: s.now(), Error: "could not read webhook key"}
 		} else {
-			n = s.Sender.Send(ctx, *j.Webhook, key, webhook.BuildPayload(event, j, s.Cfg.HostLabel))
+			n = s.Sender.Send(ctx, *j.Webhook, key, webhook.BuildPayload(event, j, s.Cfg.Host()))
 		}
 	}
 	return s.Store.Update(j.ID, func(j *job.Job) error {

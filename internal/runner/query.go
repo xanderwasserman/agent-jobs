@@ -50,7 +50,7 @@ func (s *Service) Result(id string) (webhook.Payload, error) {
 	if err != nil {
 		return webhook.Payload{}, err
 	}
-	return webhook.BuildPayload("job.result", j, s.Cfg.HostLabel), nil
+	return webhook.BuildPayload("job.result", j, s.Cfg.Host()), nil
 }
 
 // Tail renders the last n events of the job's current attempt. With raw set,

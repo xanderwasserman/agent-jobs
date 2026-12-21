@@ -85,6 +85,22 @@ type Runner struct {
 	ConfigFile string `toml:"-"`
 }
 
+// hostname reports the machine hostname.
+var hostname = os.Hostname
+
+// Host returns the label sent as "host" in webhook payloads: host_label when
+// set, otherwise the machine hostname, or "" when that cannot be determined.
+func (r Runner) Host() string {
+	if r.HostLabel != "" {
+		return r.HostLabel
+	}
+	name, err := hostname()
+	if err != nil {
+		return ""
+	}
+	return name
+}
+
 // Client is the client-side configuration.
 type Client struct {
 	Host       string   `toml:"host"`
