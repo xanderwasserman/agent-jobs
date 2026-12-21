@@ -64,7 +64,7 @@ Runner commands (run locally on the runner machine):
   start         Queue a job and print its id (alias: submit)
   status ID     Show the full job record as JSON
   list          List jobs, newest first
-  tail ID       Show a readable view of the engine's recent events
+  tail ID       Show recent engine events (for debugging; agents should use result)
   result ID     Show the job outcome as JSON
   resume ID     Continue a finished job's engine session as a new attempt
   cancel ID     Stop an active job and mark it cancelled

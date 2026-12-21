@@ -178,9 +178,21 @@ func (j *Job) UnitName() string {
 	return fmt.Sprintf("agent-jobs-job-%s-a%d.service", j.ID, j.Attempt)
 }
 
-// ResumeHint returns the command a caller runs to continue this job.
+// ResumeHint returns the command that continues this job when run on the runner.
 func (j *Job) ResumeHint() string {
 	return fmt.Sprintf("agent-jobs resume %s [--prompt-file FILE]", j.ID)
+}
+
+// ClientResumeHint returns the command that continues this job from a client
+// machine through agent-jobs client.
+func (j *Job) ClientResumeHint() string {
+	return fmt.Sprintf("agent-jobs client resume %s [--prompt-file FILE]", j.ID)
+}
+
+// ResumeNote returns the note text that tells a caller how to continue job id,
+// on the runner or from a client machine.
+func ResumeNote(id string) string {
+	return fmt.Sprintf("resume with: agent-jobs resume %s on the runner, or agent-jobs client resume %s from a client", id, id)
 }
 
 // MarshalIndent renders the job as indented JSON.

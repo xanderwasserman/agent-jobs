@@ -510,8 +510,8 @@ func (s *Service) Sweep(ctx context.Context, dryRun bool) ([]SweepResult, error)
 		if !dryRun {
 			_, err := s.finish(ctx, j.ID, func(cur *job.Job) {
 				cur.Status = job.Interrupted
-				cur.Note = fmt.Sprintf("job was orphaned: its worker and engine process are gone (reboot, crash or manual stop); "+
-					"resume with: agent-jobs resume %s", cur.ID)
+				cur.Note = "job was orphaned: its worker and engine process are gone (reboot, crash or manual stop); " +
+					job.ResumeNote(cur.ID)
 			}, func(cur *job.Job) bool { return cur.QueuedAt.Equal(j.QueuedAt) && !s.alive(ctx, cur) })
 			r.Marked = err == nil
 		}

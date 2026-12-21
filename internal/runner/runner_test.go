@@ -377,7 +377,7 @@ func TestSweepMarksOrphansInterrupted(t *testing.T) {
 	}
 	for _, id := range []string{orphanRunning.ID, orphanQueued.ID} {
 		j, _ := h.svc.Store.Load(id)
-		if j.Status != job.Interrupted || !strings.Contains(j.Note, "agent-jobs resume "+id) || j.FinishedAt == nil {
+		if j.Status != job.Interrupted || !strings.HasSuffix(j.Note, job.ResumeNote(id)) || j.FinishedAt == nil {
 			t.Fatalf("orphan %+v", j)
 		}
 	}
@@ -400,7 +400,7 @@ func TestWorkerStoppedWithoutCancelIsInterrupted(t *testing.T) {
 	h.waitStatus(j.ID, job.Running)
 	h.inline.stop(j)
 	j = h.wait(j.ID)
-	if j.Status != job.Interrupted || !strings.Contains(j.Note, "resume with") {
+	if j.Status != job.Interrupted || !strings.Contains(j.Note, "agent-jobs client resume "+j.ID) {
 		t.Fatalf("job %+v", j)
 	}
 }
