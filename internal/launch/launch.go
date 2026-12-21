@@ -131,6 +131,9 @@ func (Systemd) Args(s Spec) []string {
 
 // Launch implements Launcher.
 func (sd Systemd) Launch(ctx context.Context, s Spec) error {
+	if err := prepareLog(s.LogPath); err != nil {
+		return err
+	}
 	out, err := exec.CommandContext(ctx, "systemd-run", sd.Args(s)...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemd-run: %s", firstLine(string(out), err))
@@ -172,7 +175,7 @@ func (Direct) Name() string { return "direct" }
 
 // Launch implements Launcher.
 func (Direct) Launch(_ context.Context, s Spec) error {
-	logf, err := os.OpenFile(s.LogPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	logf, err := openLog(s.LogPath)
 	if err != nil {
 		return err
 	}
@@ -202,6 +205,29 @@ func (Direct) Stop(_ context.Context, j *job.Job) error {
 		return syscall.Kill(-j.WorkerPID, syscall.SIGKILL)
 	}
 	return nil
+}
+
+// prepareLog creates the worker log if needed and sets its mode to 0600, so
+// output appended by systemd or a detached worker stays private even when the
+// file already existed with a looser mode.
+func prepareLog(path string) error {
+	f, err := openLog(path)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func openLog(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func firstLine(s string, err error) string {

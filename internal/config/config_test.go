@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,5 +99,29 @@ func TestWorkerStopTimeout(t *testing.T) {
 	c.CodeCheckTimeout.Duration = 0
 	if err := c.Validate(); err == nil {
 		t.Fatal("zero code_check_timeout accepted")
+	}
+}
+
+func TestRunnerHost(t *testing.T) {
+	tests := []struct {
+		name     string
+		label    string
+		hostname func() (string, error)
+		want     string
+	}{
+		{"default to hostname", "", func() (string, error) { return "machine", nil }, "machine"},
+		{"explicit label", "runner-host", func() (string, error) { return "machine", nil }, "runner-host"},
+		{"hostname error", "", func() (string, error) { return "", errors.New("no hostname") }, ""},
+		{"empty hostname", "", func() (string, error) { return "", nil }, ""},
+	}
+	orig := hostname
+	t.Cleanup(func() { hostname = orig })
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hostname = tt.hostname
+			if got := (Runner{HostLabel: tt.label}).Host(); got != tt.want {
+				t.Errorf("Host() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

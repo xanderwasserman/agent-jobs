@@ -12,15 +12,33 @@ import (
 // throwaway HOME, so no systemd units or real configuration are touched.
 func runInstall(t *testing.T, home string, args ...string) (string, error) {
 	t.Helper()
-	full := append([]string{"install.sh", "--client", "--no-doctor", "--bin-dir", filepath.Join(home, "bin")}, args...)
+	return runInstallRole(t, home, os.Getenv("PATH"), "--client", args...)
+}
+
+// runInstallRole runs install.sh with the given role, PATH and --no-doctor
+// against a throwaway HOME.
+func runInstallRole(t *testing.T, home, path, role string, args ...string) (string, error) {
+	t.Helper()
+	full := append([]string{"install.sh", role, "--no-doctor", "--bin-dir", filepath.Join(home, "bin")}, args...)
 	cmd := exec.Command("sh", full...)
 	cmd.Env = []string{
 		"HOME=" + home,
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + path,
 		"TMPDIR=" + t.TempDir(),
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// pathWithoutSystemd returns PATH prefixed with a systemctl stub that always
+// fails, so the runner role skips installing systemd units.
+func pathWithoutSystemd(t *testing.T) string {
+	t.Helper()
+	stubs := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubs, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return stubs + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
 func buildBinary(t *testing.T) string {
@@ -123,5 +141,52 @@ func TestInstallBinaryValid(t *testing.T) {
 	cfg, err := os.ReadFile(filepath.Join(home, ".config", "agent-jobs", "client.toml"))
 	if err != nil || string(cfg) != "host = \"runner-host\"\n" {
 		t.Fatalf("client.toml: %v %q", err, cfg)
+	}
+}
+
+func TestInstallRunnerPrivateConfigDirs(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not on PATH")
+	}
+	bin := buildBinary(t)
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, configDir string)
+	}{
+		{"fresh", func(*testing.T, string) {}},
+		{"existing loose dirs", func(t *testing.T, configDir string) {
+			engines := filepath.Join(configDir, "engines")
+			if err := os.MkdirAll(engines, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{configDir, engines} {
+				if err := os.Chmod(d, 0o775); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			configDir := filepath.Join(home, ".config", "agent-jobs")
+			tt.prepare(t, configDir)
+			out, err := runInstallRole(t, home, pathWithoutSystemd(t), "--runner", "--binary", bin)
+			if err != nil {
+				t.Fatalf("install failed: %v\n%s", err, out)
+			}
+			for _, d := range []string{configDir, filepath.Join(configDir, "engines")} {
+				st, err := os.Stat(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := st.Mode().Perm(); got != 0o700 {
+					t.Errorf("%s has mode %o, want 700", d, got)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(home, ".config", "systemd")); err == nil {
+				t.Error("systemd units written although systemd is unavailable")
+			}
+		})
 	}
 }

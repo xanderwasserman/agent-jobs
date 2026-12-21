@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,9 @@ func TestSystemdArgsForwardEnvByName(t *testing.T) {
 	if strings.Contains(joined, "AJ_TEST_UNSET") {
 		t.Error("unset variable forwarded")
 	}
+	if strings.Contains(joined, "UMask") {
+		t.Errorf("args set UMask, which would apply to files the engine creates: %s", joined)
+	}
 }
 
 func TestSystemdLaunchWithStub(t *testing.T) {
@@ -44,7 +48,8 @@ func TestSystemdLaunchWithStub(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("AJ_TEST_TOKEN", "super-secret-value")
-	err := Systemd{}.Launch(context.Background(), Spec{Unit: "u.service", Args: []string{"/bin/true"}, ForwardEnv: []string{"AJ_TEST_TOKEN"}})
+	err := Systemd{}.Launch(context.Background(), Spec{Unit: "u.service", Args: []string{"/bin/true"},
+		ForwardEnv: []string{"AJ_TEST_TOKEN"}, LogPath: filepath.Join(dir, "runner.log")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +101,52 @@ func TestJobOOMKillsIgnoresSharedCgroups(t *testing.T) {
 	for _, j := range []*job.Job{{Launcher: "direct"}, {Launcher: "systemd"}, {Launcher: "systemd", Unit: "agent-jobs-job-none-a1.service"}} {
 		if n := JobOOMKills(j); n != -1 {
 			t.Errorf("%+v: got %d, want -1", j, n)
+		}
+	}
+}
+
+// stubSystemdRun puts a systemd-run stub that accepts any arguments on PATH.
+func stubSystemdRun(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "systemd-run"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestLaunchPreparesPrivateLog(t *testing.T) {
+	stubSystemdRun(t)
+	launchers := map[string]Launcher{"systemd": Systemd{}, "direct": Direct{}}
+	for name, l := range launchers {
+		for _, existing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/existing=%v", name, existing), func(t *testing.T) {
+				logPath := filepath.Join(t.TempDir(), "runner.log")
+				if existing {
+					if err := os.WriteFile(logPath, []byte("earlier attempt\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(logPath, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := l.Launch(context.Background(), Spec{Unit: "u.service", Args: []string{"/bin/true"}, LogPath: logPath})
+				if err != nil {
+					t.Fatal(err)
+				}
+				st, err := os.Stat(logPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := st.Mode().Perm(); got != 0o600 {
+					t.Errorf("runner.log mode %o, want 600", got)
+				}
+				if existing {
+					if data, _ := os.ReadFile(logPath); !strings.HasPrefix(string(data), "earlier attempt\n") {
+						t.Errorf("existing log content lost: %q", data)
+					}
+				}
+			})
 		}
 	}
 }

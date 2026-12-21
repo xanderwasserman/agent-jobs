@@ -12,7 +12,7 @@
 # cancel_grace = "10s"                      # also sizes the systemd stop timeout
 # poll_interval = "2s"
 # default_engine = "claude"
-# host_label = ""                            # sent as "host" in webhook payloads
+# host_label = ""                            # sent as "host" in webhook payloads; defaults to the hostname
 # forge_hook = ""                            # executable used instead of gh for PR lookups
 # pr_lookup_attempts = 4
 # pr_lookup_delay = "3s"
@@ -30,7 +30,7 @@
 
 # [engines.agy]
 # binary = "agy"
-# default_model = ""                        # empty: the CLI picks its own default model
+# default_model = ""                         # optional; leave empty to let the CLI pick its own default
 # settings_path = "~/.gemini/antigravity-cli/settings.json"
 
 # [engines.codex]

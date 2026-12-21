@@ -55,7 +55,7 @@ On the runner machine, from a checkout of this repository:
 ./install.sh --runner
 ```
 
-This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`. The installer writes the unit files itself, so `install.sh --runner --download` works without a source checkout once a release is published. If `AGENT_JOBS_CONFIG_DIR`, `AGENT_JOBS_STATE_DIR`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set during installation, the units set the same variables, so timers use the same directories as the runner.
+This installs `agent-jobs` into `~/.local/bin`, writes `~/.config/agent-jobs/config.toml` (all settings commented out, so defaults apply) with mode 0600, creates `~/.config/agent-jobs/engines/` with mode 0700 for custom adapters, installs and enables `agent-jobs-sweep.timer` as a systemd user unit, and runs `agent-jobs doctor`. The installer writes the unit files itself, so `install.sh --runner --download` works without a source checkout once a release is published. If `AGENT_JOBS_CONFIG_DIR`, `AGENT_JOBS_STATE_DIR`, `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set during installation, the units set the same variables, so timers use the same directories as the runner.
 
 Add `--with-reaper` to also enable the hourly stale dev-server reaper. If lingering is off, the installer tells you; enable it so jobs survive logout and timers run after boot:
 
@@ -180,7 +180,7 @@ Job ids look like `20260102-150405-a1b2c3` (UTC timestamp plus random suffix), s
 
 With `launcher = "auto"` (the default), the runner uses systemd when `systemd-run` exists and `systemctl --user` works, and falls back to direct launching otherwise.
 
-- **systemd**: each attempt runs in a transient user unit named `agent-jobs-job-<id>-a<attempt>.service`, with `MemoryHigh`, `MemoryMax` and `MemorySwapMax` set from the configuration, `KillMode=mixed`, `OOMPolicy=continue` (an OOM kill of one process does not stop the unit, so the worker records the outcome), `TimeoutStopSec` large enough for the worker to stop the engine, finish a code check and deliver its webhook (3 x `cancel_grace` + 15s + `code_check_timeout` + the webhook retry budget; about 4 minutes with defaults), and stdout/stderr appended to `runner.log`. Environment variables are passed with `--setenv=NAME` (name only, the value is inherited, never written on a command line). See `systemctl --user status 'agent-jobs-job-*'`.
+- **systemd**: each attempt runs in a transient user unit named `agent-jobs-job-<id>-a<attempt>.service`, with `MemoryHigh`, `MemoryMax` and `MemorySwapMax` set from the configuration, `KillMode=mixed`, `OOMPolicy=continue` (an OOM kill of one process does not stop the unit, so the worker records the outcome), `TimeoutStopSec` large enough for the worker to stop the engine, finish a code check and deliver its webhook (3 x `cancel_grace` + 15s + `code_check_timeout` + the webhook retry budget; about 4 minutes with defaults), and stdout/stderr appended to `runner.log` (created or tightened to mode 0600 before each launch; the engine and its workdir keep the normal umask). Environment variables are passed with `--setenv=NAME` (name only, the value is inherited, never written on a command line). See `systemctl --user status 'agent-jobs-job-*'`.
 - **direct**: the worker is started as a detached process in its own session. It inherits the full environment and has **no memory caps**.
 
 The engine process runs in its own process group with `oom_score_adj` set to 500, so under memory pressure the kernel prefers it over the rest of the system.
@@ -417,7 +417,7 @@ Every key is optional. See [contrib/config.example.toml](contrib/config.example.
 | `cancel_grace` | `"10s"` | Wait between stop signals when cancelling; also sizes the systemd stop timeout |
 | `poll_interval` | `"2s"` | Lock polling and supervision interval |
 | `default_engine` | `"claude"` | Engine used when `--engine` is omitted |
-| `host_label` | `""` | Sent as `host` in webhook payloads (`null` when empty) |
+| `host_label` | `""` | Sent as `host` in webhook payloads; when empty, the machine hostname is used (`null` if it cannot be determined) |
 | `forge_hook` | `""` | Executable used instead of `gh` for PR lookups |
 | `pr_lookup_attempts` | `4` | PR lookup attempts (at least 1) |
 | `pr_lookup_delay` | `"3s"` | Delay between PR lookup attempts |
@@ -560,7 +560,7 @@ Every field is always present; fields whose value is unknown or empty are `null`
 | `caller`, `caller_id` | Echoed from `start` |
 | `started_at`, `finished_at` | UTC timestamps of the attempt |
 | `resume` | Command hint for continuing the job |
-| `host` | `host_label` from the runner config |
+| `host` | `host_label` from the runner config, or the machine hostname when it is unset (`null` if the hostname cannot be determined) |
 
 ## Engine adapters
 

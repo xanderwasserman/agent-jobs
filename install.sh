@@ -298,8 +298,8 @@ install_unit() {
 }
 
 setup_runner() {
-	mkdir -p "$CONFIG_DIR/engines"
-	chmod 700 "$CONFIG_DIR"
+	(umask 077 && mkdir -p "$CONFIG_DIR/engines")
+	chmod 700 "$CONFIG_DIR" "$CONFIG_DIR/engines"
 	if [ ! -f "$CONFIG_DIR/config.toml" ] && [ -f "$SCRIPT_DIR/contrib/config.example.toml" ]; then
 		install -m 0600 "$SCRIPT_DIR/contrib/config.example.toml" "$CONFIG_DIR/config.toml"
 		log "Wrote $CONFIG_DIR/config.toml (all settings commented out, defaults apply)"

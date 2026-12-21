@@ -515,3 +515,41 @@ func TestListFilterAndTail(t *testing.T) {
 		t.Fatalf("result %v %+v", err, p)
 	}
 }
+
+func TestPayloadHost(t *testing.T) {
+	machine, err := os.Hostname()
+	if err != nil || machine == "" {
+		t.Skip("hostname unavailable")
+	}
+	tests := []struct {
+		name  string
+		label string
+		want  string
+	}{
+		{"default to hostname", "", machine},
+		{"explicit label", "runner-host", "runner-host"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, func(c *config.Runner) { c.HostLabel = tt.label })
+			j := h.wait(h.start(StartOptions{WebhookURL: h.hook.srv.URL}).ID)
+			reqs := h.hook.all()
+			if len(reqs) != 1 {
+				t.Fatalf("requests %+v", reqs)
+			}
+			var finished webhook.Payload
+			if err := json.Unmarshal([]byte(reqs[0].Body), &finished); err != nil {
+				t.Fatal(err)
+			}
+			result, err := h.svc.Result(j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for event, p := range map[string]webhook.Payload{"finished": finished, "result": result} {
+				if p.Host == nil || *p.Host != tt.want {
+					t.Errorf("%s host = %v, want %q", event, p.Host, tt.want)
+				}
+			}
+		})
+	}
+}
